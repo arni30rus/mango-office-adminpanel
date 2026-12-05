@@ -1,0 +1,1622 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Манго Офис ВАТС — учёт номеров</title>
+<script>try{var _t=JSON.parse(localStorage.getItem('mango_theme'));if(_t!=='light'&&_t!=='dark')_t='light';}catch(e){_t='light';}document.documentElement.setAttribute('data-theme',_t);</script>
+<style>
+  :root{
+    --bg:#0f172a; --bg2:#111c33; --panel:#16233f; --panel2:#1d2d52;
+    --border:#28365c; --text:#e6edf7; --muted:#93a4c4;
+    --brand:#5b8cff; --brand2:#7aa2ff; --brand-dim:#344b80;
+    --ok:#22c55e; --off:#ef4444; --warn:#f59e0b; --info:#38bdf8;
+    --radius:12px; --shadow:0 6px 24px rgba(0,0,0,.35);
+    --sidebar-w:240px;
+    --topbar-bg:rgba(17,28,51,.92); --row-hover:rgba(91,140,255,.06);
+  }
+  [data-theme="light"]{
+    --bg:#eef2f7; --bg2:#dde4ee; --panel:#ffffff; --panel2:#eef2f7;
+    --border:#d6dee8; --text:#0f172a; --muted:#5b6b80;
+    --brand:#2563eb; --brand2:#1d4ed8; --brand-dim:#dbeafe;
+    --ok:#16a34a; --off:#dc2626; --warn:#d97706; --info:#0284c7;
+    --shadow:0 6px 24px rgba(15,23,42,.10);
+    --topbar-bg:rgba(255,255,255,.9); --row-hover:rgba(37,99,235,.07);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"Noto Sans",sans-serif;
+    background:linear-gradient(180deg,var(--bg) 0%, var(--bg2) 100%);
+    color:var(--text);min-height:100vh;font-size:15px;line-height:1.5;
+  }
+  a{color:var(--brand2);text-decoration:none}
+  button{font-family:inherit;cursor:pointer}
+  input,select,textarea{font-family:inherit}
+  .clamp-title{font-size:clamp(1.4rem,4vw,2.1rem)}
+
+  /* ---------- Login ---------- */
+  .login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+  .login-card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);
+    box-shadow:var(--shadow);width:100%;max-width:420px;padding:28px 26px}
+  .login-card h1{margin:0 0 4px;font-size:clamp(1.3rem,5vw,1.7rem)}
+  .login-card .sub{color:var(--muted);margin:0 0 20px;font-size:.92rem}
+  .login-card .demo{margin-top:16px;background:var(--bg2);border:1px solid var(--border);
+    border-radius:8px;padding:12px;font-size:.82rem;color:var(--muted)}
+  .login-card .demo b{color:var(--text)}
+
+  /* ---------- Forms ---------- */
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:.82rem;color:var(--muted);margin-bottom:5px}
+  .field input,.field select,.field textarea{
+    width:100%;background:var(--bg2);border:1px solid var(--border);color:var(--text);
+    border-radius:8px;padding:10px 12px;font-size:.95rem;outline:none;transition:border .15s}
+  .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--brand)}
+  .field input:disabled,.field select:disabled{opacity:.6;cursor:not-allowed}
+  .btn{background:var(--brand);color:#fff;border:none;border-radius:8px;padding:10px 16px;font-size:.92rem;font-weight:600;transition:filter .15s,background .15s}
+  .btn:hover{filter:brightness(1.08)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.ghost{background:transparent;border:1px solid var(--border);color:var(--text)}
+  .btn.ghost:hover{background:var(--panel2)}
+  .btn.danger{background:var(--off)}
+  .btn.sm{padding:6px 11px;font-size:.82rem}
+
+  /* ---------- Layout ---------- */
+  .app{display:flex;min-height:100vh}
+  .sidebar{width:var(--sidebar-w);background:var(--panel);border-right:1px solid var(--border);
+    display:flex;flex-direction:column;position:fixed;top:0;left:0;bottom:0;z-index:30;
+    transition:transform .25s ease}
+  .sidebar .logo{padding:18px 18px 12px;font-weight:700;font-size:1.05rem;border-bottom:1px solid var(--border)}
+  .sidebar .logo small{display:block;color:var(--muted);font-weight:400;font-size:.78rem;margin-top:2px}
+  .nav{padding:10px 8px;flex:1;overflow-y:auto}
+  .nav button{display:flex;width:100%;align-items:center;gap:10px;background:transparent;border:none;color:var(--muted);
+    padding:10px 12px;border-radius:8px;text-align:left;font-size:.92rem;transition:background .15s,color .15s}
+  .nav button:hover{background:var(--panel2);color:var(--text)}
+  .nav button.active{background:var(--brand-dim);color:#fff}
+  .nav .ic{width:18px;height:18px;flex:0 0 18px}
+  .sidebar .foot{padding:12px 16px;border-top:1px solid var(--border);font-size:.8rem;color:var(--muted)}
+  .sidebar .foot .who{color:var(--text);font-weight:600}
+  .sidebar .foot .role{font-size:.74rem}
+  .main{flex:1;margin-left:var(--sidebar-w);min-width:0;display:flex;flex-direction:column}
+  .topbar{position:sticky;top:0;z-index:20;background:var(--topbar-bg);backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--border);padding:12px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .topbar .burger{display:none;background:transparent;border:none;color:var(--text);font-size:1.4rem;padding:0 6px}
+  .topbar h2{margin:0;font-size:clamp(1.05rem,3vw,1.35rem);flex:0 0 auto}
+  .topbar .spacer{flex:1}
+  .auto-ctrl{display:flex;align-items:center;gap:8px}
+  .auto-ctrl .lbl{font-size:.78rem;color:var(--muted)}
+  .content{padding:18px;max-width:1280px;width:100%;margin:0 auto}
+  .scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:25}
+
+  /* ---------- Cards / stats ---------- */
+  .grid{display:grid;gap:14px}
+  .stats{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:16px}
+  .stat .lbl{color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+  .stat .val{font-size:clamp(1.5rem,5vw,2rem);font-weight:700;margin-top:4px}
+  .stat .val.ok{color:var(--ok)} .stat .val.off{color:var(--off)} .stat .val.warn{color:var(--warn)} .stat .val.info{color:var(--info)}
+  .stat .sub{color:var(--muted);font-size:.78rem;margin-top:2px}
+  .card h3{margin:0 0 12px;font-size:1rem}
+
+  /* ---------- Badges ---------- */
+  .badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:.78rem;font-weight:600;white-space:nowrap}
+  .badge .dot{width:8px;height:8px;border-radius:50%}
+  .badge.on{background:rgba(34,197,94,.14);color:#7ee8a3}.badge.on .dot{background:var(--ok)}
+  .badge.off{background:rgba(239,68,68,.14);color:#fca5a5}.badge.off .dot{background:var(--off)}
+  .badge.proto{background:var(--panel2);color:var(--muted)}
+  .badge.role{background:var(--brand-dim);color:#cfe0ff}
+  .badge.warn{background:rgba(245,158,11,.16);color:#fcd34b}.badge.warn .dot{background:var(--warn)}
+  [data-theme="light"] .badge.on{color:var(--ok)}
+  [data-theme="light"] .badge.off{color:var(--off)}
+  [data-theme="light"] .badge.warn{color:var(--warn)}
+  [data-theme="light"] .badge.role{color:#1e40af}
+
+  /* ---------- Tables ---------- */
+  .tbl-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius);background:var(--panel)}
+  table{width:100%;border-collapse:collapse;font-size:.9rem;min-width:560px}
+  thead th{background:var(--panel2);color:var(--muted);text-align:left;padding:10px 12px;font-weight:600;
+    font-size:.8rem;text-transform:uppercase;letter-spacing:.03em;position:sticky;top:0;white-space:nowrap}
+  tbody td{padding:9px 12px;border-top:1px solid var(--border);vertical-align:top}
+  tbody tr:hover{background:var(--row-hover)}
+  td .num{font-variant-numeric:tabular-nums}
+  td .muted{color:var(--muted)}
+  .ext{font-weight:700;color:var(--brand2)}
+  .free-row{background:rgba(245,158,11,.07)}
+  .free-row:hover{background:rgba(245,158,11,.14)}
+  .free-name{color:var(--warn);font-weight:600}
+
+  /* ---------- Toolbar / filters ---------- */
+  .toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
+  .toolbar .search{position:relative;flex:1 1 240px;min-width:200px;max-width:340px}
+  .toolbar .search input{width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);
+    border-radius:8px;padding:9px 30px 9px 34px;font-size:.9rem}
+  .toolbar .search .ic{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--muted)}
+  .toolbar .search .search-clear{position:absolute;right:4px;top:50%;transform:translateY(-50%);background:transparent;border:none;cursor:pointer;color:var(--muted);font-size:1rem;line-height:1;padding:4px 6px;border-radius:6px}
+  .toolbar .search .search-clear:hover{color:var(--text);background:var(--panel2)}
+  th.sortable{cursor:pointer;user-select:none;white-space:nowrap}
+  th.sortable:hover{color:var(--brand)}
+  .pager{margin-top:12px;flex-wrap:wrap;gap:10px}
+  .pager .seg button{min-width:34px;text-align:center}
+  .pager .seg span{display:inline-flex;align-items:center;padding:0 4px;color:var(--muted)}
+  .seg{display:inline-flex;background:var(--panel);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+  .seg button{background:transparent;border:none;color:var(--muted);padding:8px 12px;font-size:.85rem}
+  .seg button.active{background:var(--brand-dim);color:#fff}
+  .sel{background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 10px;font-size:.88rem}
+  .refresh-state{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:.82rem}
+  .switch{position:relative;display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:.85rem;color:var(--muted)}
+  .switch input{display:none}
+  .switch .track{width:38px;height:21px;background:var(--panel2);border:1px solid var(--border);border-radius:999px;position:relative;transition:.2s}
+  .switch .track::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:var(--muted);transition:.2s}
+  .switch input:checked + .track{background:var(--brand-dim);border-color:var(--brand)}
+  .switch input:checked + .track::after{left:20px;background:#fff}
+
+  /* ---------- Bar chart (SVG) ---------- */
+  .bars{display:flex;gap:10px;align-items:flex-end;height:140px;padding:8px 4px 0}
+  .bars .bar{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;justify-content:flex-end;height:100%}
+  .bars .bar .b{width:60%;border-radius:6px 6px 0 0;transition:height .4s}
+  .bars .bar .cap{font-size:.74rem;color:var(--muted)}
+  .bars .bar .n{font-size:.8rem;font-weight:600}
+
+  /* ---------- Modal ---------- */
+  .modal{display:none;position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.55);align-items:center;justify-content:center;padding:18px}
+  .modal.open{display:flex}
+  .modal .box{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);
+    width:100%;max-width:520px;max-height:90vh;overflow-y:auto;padding:22px}
+  .modal .box.wide{max-width:780px}
+  .modal h3{margin:0 0 14px}
+  .modal .actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
+  .modal .sub-h{font-size:.82rem;color:var(--muted);margin:18px 0 8px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+
+  /* ---------- Toast ---------- */
+  .toast-wrap{position:fixed;bottom:18px;right:18px;z-index:60;display:flex;flex-direction:column;gap:8px}
+  .toast{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px 14px;font-size:.88rem;box-shadow:var(--shadow);max-width:340px}
+  .toast.ok{border-left:3px solid var(--ok)} .toast.err{border-left:3px solid var(--off)} .toast.info{border-left:3px solid var(--info)}
+
+  .pill{display:inline-block;background:var(--panel2);border:1px solid var(--border);border-radius:999px;padding:3px 10px;font-size:.78rem;color:var(--muted)}
+  .hint{color:var(--muted);font-size:.82rem}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .between{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  .mb0{margin-bottom:0}
+  code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.84rem}
+  .empty{text-align:center;color:var(--muted);padding:36px 12px}
+  .tag-list{display:flex;flex-wrap:wrap;gap:5px}
+  .tag-list .pill{font-size:.72rem}
+  .pool-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px}
+  .pool-row input{flex:1;min-width:0;background:var(--bg2);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:8px 10px;font-size:.9rem}
+  .pool-row .pName{flex:2}
+  .pager{display:flex;gap:8px;align-items:center;justify-content:center;margin-top:14px;flex-wrap:wrap}
+  .json-detail{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.8rem;color:var(--muted);white-space:pre-wrap;word-break:break-word;max-width:340px}
+
+  /* ---------- Responsive ---------- */
+  @media (max-width:900px){
+    .sidebar{transform:translateX(-100%)}
+    .sidebar.open{transform:translateX(0)}
+    .main{margin-left:0}
+    .topbar .burger{display:block}
+    .scrim.open{display:block}
+    .auto-ctrl .lbl{display:none}
+  }
+  @media (max-width:640px){
+    .content{padding:14px}
+    .stats{grid-template-columns:repeat(2,1fr)}
+    .topbar h2{font-size:1.1rem}
+  }
+</style>
+</head>
+<body>
+
+<!-- =================== LOGIN =================== -->
+<div id="loginView" class="login-wrap" style="display:none">
+  <form class="login-card" id="loginForm">
+    <h1>Манго ВАТС</h1>
+    <p class="sub">Учёт номеров нескольких личных кабинетов</p>
+    <div class="field">
+      <label>Логин</label>
+      <input id="lgUser" autocomplete="username">
+    </div>
+    <div class="field">
+      <label>Пароль</label>
+      <input id="lgPass" type="password" placeholder="••••••" autocomplete="current-password">
+    </div>
+    <button class="btn" type="submit" style="width:100%">Войти</button>
+  </form>
+</div>
+
+<!-- =================== APP =================== -->
+<div id="appView" class="app" style="display:none">
+  <div class="scrim" id="scrim" onclick="toggleSidebar(false)"></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="logo">Манго ВАТС<small>учёт номеров</small></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="foot">
+      <div class="who" id="whoName">—</div>
+      <div class="role"><span id="whoRole"></span> · <a href="#" onclick="logout();return false">выйти</a></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="burger" onclick="toggleSidebar(true)">☰</button>
+      <h2 id="viewTitle">Дашборд</h2>
+      <div class="spacer"></div>
+      <div class="auto-ctrl" id="autoCtrl" title="Автообновление справочника">
+        <span class="lbl">Авто</span>
+        <label class="switch"><input type="checkbox" id="autoToggle"><span class="track"></span></label>
+        <select class="sel" id="autoSec" style="padding:6px 8px;font-size:.8rem">
+          <option value="30">30с</option>
+          <option value="60">60с</option>
+          <option value="120">2м</option>
+          <option value="300">5м</option>
+          <option value="600">10м</option>
+        </select>
+      </div>
+      <button class="btn ghost sm" id="themeToggle" onclick="toggleTheme()" title="Светлая/тёмная тема">🌙</button>
+      <div class="refresh-state" id="refreshState"></div>
+      <button class="btn ghost sm" onclick="refreshData(true)">↻ Обновить</button>
+    </header>
+    <main class="content" id="content"></main>
+  </div>
+</div>
+
+<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
+<div class="toast-wrap" id="toasts"></div>
+
+<script>
+"use strict";
+/* =========================================================================
+   Манго Офис ВАТС — учёт номеров. Самодостаточный SPA (live-режим).
+   Обслуживается прокси-сервером mango-proxy-server.js: подписывает запросы к
+   Mango (api_key+json+salt -> sha256), хранит пользователей/кабинеты (RBAC),
+   пишет журнал аудита (JSONL), отдаёт этот HTML.
+   ========================================================================= */
+
+const APP = {
+  session: null,         // {user, role}
+  cabinets: [],          // [{id,name,vpbx_id,api_key,api_salt,domain,pools}]
+  employees: [],         // нормализованные сотрудники (из всех кабинетов)
+  rawByCabinet: {},      // кэш сырых ответов Mango по cabinetId
+  lastUpdated: null,
+  loading: false,
+  view: 'dashboard',
+  filters: { q:'', cabinet:'all', status:'all', department:'all' },
+  page: 1, pageSize: 20, sortCol: null, sortDir: 'asc',
+  audit: { items:[], total:0, page:0, pageSize:50, loading:false,
+           users:[], actions:[],
+           filters:{ user:'', action:'', from:'', to:'', errors:false } },
+  auto: { on:false, sec:60, timer:null, nextAt:0, tickTimer:null },
+};
+
+const ROLES = {
+  admin:   { label:'Администратор', canManageCabinets:true,  canManageUsers:true,  canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:true  },
+  manager: { label:'Менеджер',      canManageCabinets:false, canManageUsers:false, canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:false },
+};
+
+/* ----------------------------- утилиты ----------------------------- */
+const $ = (s,r=document)=>r.querySelector(s);
+const el = (tag,cls,html)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(html!=null)e.innerHTML=html;return e;};
+const esc = s => (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(msg,type='info'){const t=el('toast',type,msg);$('#toasts').appendChild(t);setTimeout(()=>t.remove(),3500);}
+function genPassword(len=12){
+  const U='ABCDEFGHJKLMNPQRSTUVWXYZ',L='abcdefghijkmnpqrstuvwxyz',D='23456789',S='!@#$%^&*()-_=+';
+  const all=U+L+D+S, pick=s=>s[Math.floor(Math.random()*s.length)];
+  const p=[pick(U),pick(L),pick(D),pick(S)];
+  for(let i=p.length;i<len;i++)p.push(pick(all));
+  for(let i=p.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[p[i],p[j]]=[p[j],p[i]];}
+  return p.join('');
+}
+function fmtNum(v){return v==null||v===''?'—':String(v);}
+function roleCan(a){return APP.session && ROLES[APP.session.role] && ROLES[APP.session.role][a];}
+function uid(){return 'id_'+Math.random().toString(36).slice(2,10);}
+
+/* ----------------------------- хранилище ----------------------------- */
+const LS = {
+  get(k,d){try{const v=localStorage.getItem('mango_'+k);return v?JSON.parse(v):d;}catch(e){return d;}},
+  set(k,v){try{localStorage.setItem('mango_'+k,JSON.stringify(v));}catch(e){}},
+  del(k){try{localStorage.removeItem('mango_'+k);}catch(e){}},
+};
+
+/* =========================================================================
+   НОРМАЛИЗАЦИЯ ответа Mango -> плоская модель сотрудника
+   ========================================================================= */
+function normalizeMangoUsers(rawUsers, cabinetId, cabinetName){
+  const out = [];
+  const list = Array.isArray(rawUsers)?rawUsers:(rawUsers && rawUsers.users?rawUsers.users:[]);
+  for(const u of list||[]){
+    const g = u.general||{};
+    const t = u.telephony||{};
+    const nums = Array.isArray(t.numbers)?t.numbers:[];
+    const isFree = /^(свободн|свободен|освобожд)/i.test((g.name||'').trim());
+    const emp = {
+      cabinetId, cabinetName,
+      isFree,
+      extension: t.extension ?? g.extension ?? '',
+      name: g.name||'(без имени)',
+      email: g.email||'',
+      department: g.department||'',
+      position: g.position||'',
+      mobile: g.mobile||'',
+      login: g.login||'',
+      userId: g.user_id??null,
+      accessRoleId: g.access_role_id??null,
+      useStatus: g.use_status??null,
+      useCcNumbers: g.use_cc_numbers??null,
+      sips: Array.isArray(g.sips)?g.sips.map(s=>s.number||s):[],
+      outgoingline: t.outgoingline||null,
+      dialAlg: t.dial_alg??null,
+      lineId: t.line_id??null,
+      trunkNumberId: t.trunk_number_id??null,
+      groups: Array.isArray(u.groups)?u.groups:[],
+      numbers: nums.map(n=>({
+        number: n.number||'',
+        numberNormalized: n.number_normalized||n.number||'',
+        protocol: n.protocol||'tel',
+        order: n.order??0,
+        waitSec: n.wait_sec??null,
+        status: n.status||'off',
+      })),
+    };
+    if(nums.length===0){emp.anyStatus='none';}
+    else if(nums.some(n=>n.status==='on')){emp.anyStatus='on';}
+    else {emp.anyStatus='off';}
+    out.push(emp);
+  }
+  return out;
+}
+
+/* =========================================================================
+   API-клиент (live через прокси)
+   ========================================================================= */
+async function apiLogin(user,pass){
+  const r = await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user,pass})});
+  if(!r.ok){const t=await r.text();throw new Error(t||'Ошибка входа');}
+  const sess = await r.json();
+  LS.set('session', sess);
+  return sess;
+}
+async function apiLogout(){
+  try{await fetch('/api/logout',{method:'POST',headers:authHeaders()});}catch(e){}
+  LS.del('session');
+}
+function authHeaders(){
+  const h={'Content-Type':'application/json'};
+  const s = LS.get('session',null);
+  if(s && s.token) h['Authorization']='Bearer '+s.token;
+  return h;
+}
+async function apiGetCabinets(){
+  const r = await fetch('/api/cabinets',{headers:authHeaders()});
+  if(!r.ok) throw new Error('Не удалось загрузить кабинеты');
+  return await r.json();
+}
+async function apiSaveCabinet(cab){
+  const r = await fetch('/api/cabinets',{method:'POST',headers:authHeaders(),body:JSON.stringify(cab)});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiDeleteCabinet(id){
+  const r = await fetch('/api/cabinets/'+id,{method:'DELETE',headers:authHeaders()});
+  if(!r.ok) throw new Error(await r.text());
+  return true;
+}
+async function apiGetUsers(){
+  const r = await fetch('/api/users',{headers:authHeaders()});
+  if(!r.ok) throw new Error('Не удалось загрузить пользователей');
+  return await r.json();
+}
+async function apiSaveUser(u){
+  const r = await fetch('/api/users',{method:'POST',headers:authHeaders(),body:JSON.stringify(u)});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiDeleteUser(id){
+  const r = await fetch('/api/users/'+id,{method:'DELETE',headers:authHeaders()});
+  if(!r.ok) throw new Error(await r.text());
+  return true;
+}
+async function apiMangoUsers(cabinetId){
+  const r = await fetch('/api/mango/users?cabinet='+encodeURIComponent(cabinetId),{headers:authHeaders()});
+  if(!r.ok) throw new Error('Mango: '+ (await r.text()));
+  return await r.json();
+}
+async function apiMangoGet(name, cabinetId){
+  const r = await fetch('/api/mango/'+name+'?cabinet='+encodeURIComponent(cabinetId),{headers:authHeaders()});
+  if(!r.ok) throw new Error('Mango ('+name+'): '+ (await r.text()));
+  return await r.json();
+}
+async function apiMangoCall(cabinetId, op, payload){
+  const r = await fetch('/api/mango/call',{method:'POST',headers:authHeaders(),body:JSON.stringify({cabinet:cabinetId, op, payload})});
+  if(!r.ok) throw new Error(await r.text());
+  const data = await r.json();
+  // Mango возвращает {result: 1000} на успех; любой другой код — ошибка (не даём ложного «обновлено»)
+  if(data && data.result!=null && Number(data.result)!==1000){
+    const code=Number(data.result);
+    const map={3100:'неверные параметры команды',3300:'объект не существует',5302:'запрещено создание/удаление сотрудника-робота'};
+    const msg = map[code] || (code>=5000?'ошибка сервера':'неверные параметры');
+    throw new Error(op+': '+msg+' (result '+code+')');
+  }
+  return data;
+}
+async function apiAuditGet(params){
+  const u = new URLSearchParams(params);
+  const r = await fetch('/api/audit?'+u.toString(),{headers:authHeaders()});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiAuditDownload(params){
+  const u = new URLSearchParams(params);
+  const r = await fetch('/api/audit/download?'+u.toString(),{headers:authHeaders()});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.blob();
+}
+async function apiAuditClear(olderThan){
+  const r = await fetch('/api/audit/clear',{method:'POST',headers:authHeaders(),body:JSON.stringify({olderThan})});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiAuditClearAll(){
+  const r = await fetch('/api/audit/clear',{method:'POST',headers:authHeaders(),body:JSON.stringify({all:true})});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+
+/* =========================================================================
+   ЗАГРУЗКА / ОБНОВЛЕНИЕ ДАННЫХ
+   ========================================================================= */
+async function refreshData(manual){
+  if(APP.loading) return;
+  if(!roleCan('canRefresh') && manual){ toast('У вашей роли нет прав на обновление','err'); return; }
+  APP.loading = true; renderRefreshState();
+  try{
+    const cabs = APP.cabinets;
+    const all = [];
+    APP.rawByCabinet = {};
+    for(const c of cabs){
+      try{
+        const raw = await apiMangoUsers(c.id);
+        APP.rawByCabinet[c.id] = raw;
+        const norm = normalizeMangoUsers(raw, c.id, c.name);
+        all.push(...norm);
+      }catch(e){
+        toast('Кабинет «'+c.name+'»: '+e.message,'err');
+      }
+    }
+    APP.employees = all;
+    APP.lastUpdated = new Date();
+    if(manual) toast('Данные обновлены ('+all.length+' сотр.)','ok');
+    if(APP.view) renderView();
+  }finally{
+    APP.loading=false; renderRefreshState();
+  }
+}
+
+/* =========================================================================
+   АВТООБНОВЛЕНИЕ (управление — в верхнем тулбаре)
+   ========================================================================= */
+function setAuto(on, sec){
+  APP.auto.on = on; APP.auto.sec = sec||APP.auto.sec;
+  if(APP.auto.timer){clearTimeout(APP.auto.timer);APP.auto.timer=null;}
+  if(APP.auto.tickTimer){clearInterval(APP.auto.tickTimer);APP.auto.tickTimer=null;}
+  if(on){ scheduleNext(); APP.auto.tickTimer = setInterval(renderRefreshState, 1000); }
+  LS.set('auto', {on, sec:APP.auto.sec});
+  syncAutoCtrl();
+  renderRefreshState();
+}
+function scheduleNext(){
+  APP.auto.nextAt = Date.now() + APP.auto.sec*1000;
+  APP.auto.timer = setTimeout(async()=>{
+    if(APP.auto.on){ await refreshData(false); if(APP.auto.on) scheduleNext(); }
+  }, APP.auto.sec*1000);
+}
+function syncAutoCtrl(){
+  const cb=$('#autoToggle'), sel=$('#autoSec');
+  if(cb) cb.checked = APP.auto.on;
+  if(sel){ [...sel.options].forEach(o=>{ o.selected = (parseInt(o.value)===APP.auto.sec); }); }
+}
+function renderRefreshState(){
+  const box = $('#refreshState'); if(!box) return;
+  if(APP.loading){ box.innerHTML = '<span class="badge proto"><span class="dot" style="background:var(--info)"></span>загрузка…</span>'; return; }
+  let html = '';
+  if(APP.lastUpdated){ html += '<span>обновлено: '+APP.lastUpdated.toLocaleTimeString('ru-RU')+'</span>'; }
+  if(APP.auto.on){ const left = Math.max(0, Math.round((APP.auto.nextAt - Date.now())/1000)); html += ' · авто: <b>'+left+'с</b>'; }
+  box.innerHTML = html;
+}
+
+/* =========================================================================
+   АВТОРИЗАЦИЯ
+   ========================================================================= */
+function applyTheme(t){
+  if(t!=='light'&&t!=='dark')t='light';
+  document.documentElement.setAttribute('data-theme',t);
+  LS.set('theme',t);
+  const b=$('#themeToggle'); if(b)b.textContent = t==='light'?'🌙':'☀';
+}
+function toggleTheme(){
+  const cur=document.documentElement.getAttribute('data-theme')||'light';
+  applyTheme(cur==='light'?'dark':'light');
+}
+async function init(){
+  applyTheme(LS.get('theme','light'));
+  bindAutoCtrl();
+  let sess = LS.get('session', null);
+  if(sess){
+    const r = await fetch('/api/me',{headers:authHeaders()}).catch(()=>null);
+    if(r && r.ok){ sess = await r.json(); LS.set('session',{...sess, token:sess.token||LS.get('session').token}); }
+    else { LS.del('session'); sess=null; }
+  }
+  if(sess && sess.role){ startSession(sess); }
+  else { showLogin(); }
+}
+function showLogin(){
+  $('#appView').style.display='none';
+  $('#loginView').style.display='flex';
+  $('#lgUser').value=''; $('#lgPass').value='';
+}
+function logout(){ apiLogout().finally(()=>{ APP.session=null; showLogin(); }); }
+async function onLoginSubmit(e){
+  e.preventDefault();
+  const u=$('#lgUser').value.trim(), p=$('#lgPass').value;
+  if(!u||!p){toast('Введите логин и пароль','err');return;}
+  try{
+    const sess = await apiLogin(u,p);
+    APP.session = sess;
+    await startSession(sess);
+    toast('Добро пожаловать, '+(sess.name||sess.user),'ok');
+  }catch(err){ toast(err.message,'err'); }
+}
+$('#loginForm').addEventListener('submit', onLoginSubmit);
+
+function bindAutoCtrl(){
+  const cb=$('#autoToggle'), sel=$('#autoSec');
+  if(cb) cb.onchange=()=>setAuto(cb.checked, APP.auto.sec);
+  if(sel) sel.onchange=()=>setAuto(APP.auto.on, parseInt(sel.value));
+}
+
+async function startSession(sess){
+  APP.session = sess;
+  $('#loginView').style.display='none';
+  $('#appView').style.display='flex';
+  $('#whoName').textContent = sess.name||sess.user;
+  $('#whoRole').textContent = ROLES[sess.role]?ROLES[sess.role].label:sess.role;
+  APP.cabinets = await apiGetCabinets();
+  const a = LS.get('auto',{on:false,sec:60});
+  APP.auto.sec = a.sec; APP.auto.on = false;
+  syncAutoCtrl();
+  buildNav();
+  go('dashboard');
+  await refreshData(false);
+  if(a.on) setAuto(true, a.sec);
+}
+
+/* =========================================================================
+   НАВИГАЦИЯ
+   ========================================================================= */
+const VIEWS = [
+  {id:'dashboard', label:'Дашборд',      ic:'⌂'},
+  {id:'directory', label:'Справочник',   ic:'☰'},
+  {id:'pools',     label:'Пулы номеров', ic:'▦'},
+  {id:'cabinets',  label:'Кабинеты',     ic:'🗂'},
+  {id:'users',     label:'Пользователи', ic:'🛡'},
+  {id:'audit',     label:'Журнал',       ic:'📋'},
+];
+function viewVisible(v){
+  if(v.id==='cabinets' && !(roleCan('canManagePools')||roleCan('canManageCabinets'))) return false;
+  if(v.id==='users'    && !roleCan('canManageUsers')) return false;
+  if(v.id==='audit'    && !roleCan('canViewAudit')) return false;
+  return true;
+}
+function buildNav(){
+  const nav=$('#nav'); nav.innerHTML='';
+  for(const v of VIEWS){
+    if(!viewVisible(v)) continue;
+    const b=el('button', v.id===APP.view?'active':'', '<span class="ic">'+v.ic+'</span> '+v.label);
+    b.onclick=()=>{go(v.id); toggleSidebar(false);};
+    nav.appendChild(b);
+  }
+}
+function go(v){
+  APP.view=v;
+  const meta=VIEWS.find(x=>x.id===v);
+  $('#viewTitle').textContent = meta?meta.label:v;
+  buildNav();
+  renderView();
+}
+function toggleSidebar(open){
+  $('#sidebar').classList.toggle('open',open);
+  $('#scrim').classList.toggle('open',open);
+}
+
+/* =========================================================================
+   РЕНДЕР ВЬЮШЕК
+   ========================================================================= */
+function renderView(){
+  const c=$('#content');
+  c.innerHTML='';
+  switch(APP.view){
+    case 'dashboard': renderDashboard(c); break;
+    case 'directory': renderDirectory(c); break;
+    case 'pools':     renderPools(c); break;
+    case 'cabinets':  renderCabinets(c); break;
+    case 'users':     renderUsers(c); break;
+    case 'audit':     renderAudit(c); break;
+  }
+}
+
+/* ---------- общие производные ---------- */
+function realEmployees(){ return APP.employees.filter(e=>!e.isFree); }
+function filteredEmployees(){
+  const f=APP.filters;
+  return APP.employees.filter(e=>{
+    if(f.cabinet!=='all' && e.cabinetId!==f.cabinet) return false;
+    if(f.status==='free'){ if(!e.isFree) return false; }
+    else if(f.status!=='all' && e.anyStatus!==f.status) return false;
+    if(f.q){
+      const q=f.q.toLowerCase();
+      const hay=[e.name,e.extension,(e.sips||[]).join(' '),e.email,e.mobile,e.position,e.cabinetName].join(' ').toLowerCase();
+      if(!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+function sortEmployees(list){
+  const col=APP.sortCol, dir=APP.sortDir==='desc'?-1:1;
+  if(!col){
+    // по умолчанию: свободные записи — в конец, затем кабинет, затем добавочный
+    return [...list].sort((a,b)=>{
+      if(a.isFree!==b.isFree) return a.isFree?1:-1;
+      const ca=(a.cabinetName||'').localeCompare(b.cabinetName||'');
+      if(ca)return ca;
+      const ea=parseInt(a.extension,10), eb=parseInt(b.extension,10);
+      return (isNaN(ea)?1e15:ea)-(isNaN(eb)?1e15:eb);
+    });
+  }
+  return [...list].sort((a,b)=>{
+    let va,vb;
+    if(col==='name'){ va=(a.name||'').toLowerCase(); vb=(b.name||'').toLowerCase(); }
+    else if(col==='ext'){ va=parseInt(a.extension,10); vb=parseInt(b.extension,10); va=isNaN(va)?1e15:va; vb=isNaN(vb)?1e15:vb; }
+    else return 0;
+    if(va<vb)return -1*dir;
+    if(va>vb)return 1*dir;
+    return 0;
+  });
+}
+function departments(){
+  const s=new Set();
+  realEmployees().forEach(e=>{if(e.department)s.add(e.department);});
+  return [...s].sort();
+}
+function sipLabel(e){
+  if(Array.isArray(e.sips) && e.sips.length) return e.sips.join(', ');
+  return '';
+}
+function lineLabel(e){
+  return e.lineId?String(e.lineId):'';
+}
+
+/* ---------- Пулы ---------- */
+function cabPools(cab){
+  if(!cab)return [];
+  if(Array.isArray(cab.pools)){
+    return cab.pools.map(p=>({name:p.name||'', start:Number(p.start), end:Number(p.end)}))
+      .filter(p=>isFinite(p.start)&&isFinite(p.end)&&p.end>=p.start);
+  }
+  if(cab.pool && cab.pool.start!=null && cab.pool.end!=null){
+    return [{name:'Пул 1', start:Number(cab.pool.start), end:Number(cab.pool.end)}];
+  }
+  return [];
+}
+function poolAnalysis(cab, pool){
+  const start=Number(pool.start), end=Number(pool.end);
+  const emps=APP.employees.filter(e=>e.cabinetId===cab.id && !e.isFree);
+  const takenMap={};
+  emps.forEach(e=>{const ex=String(e.extension).trim(); if(ex)takenMap[ex]=e.name;});
+  const byExt={}; let free=0,taken=0; const freeList=[];
+  for(let ex=start; ex<=end; ex++){
+    const s=String(ex);
+    if(takenMap[s]){byExt[s]='taken'; taken++;}
+    else {byExt[s]='free'; free++; freeList.push(s);}
+  }
+  return {name:pool.name, start, end, size:end-start+1, free, taken, freeList, byExt, takenMap};
+}
+function cabinetFreeCount(cab){
+  const pools=cabPools(cab);
+  if(pools.length) return pools.reduce((s,p)=>s+poolAnalysis(cab,p).free,0);
+  return APP.employees.filter(e=>e.cabinetId===cab.id && e.isFree).length;
+}
+function totalFreeNumbers(){return APP.cabinets.reduce((s,cab)=>s+cabinetFreeCount(cab),0);}
+function copyText(val,prefix){
+  const v=String(val);
+  const done=()=>toast(prefix+v+' скопирован','ok');
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(v).then(done).catch(done);}
+  else{const ta=document.createElement('textarea');ta.value=v;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}ta.remove();done();}
+}
+
+/* ---------- Дашборд ---------- */
+function renderDashboard(c){
+  const all=APP.employees;
+  const real=realEmployees();
+  const totalNumbers=all.reduce((s,e)=>s+(e.numbers?e.numbers.length:0),0);
+  const activeOn=all.reduce((s,e)=>s+(e.numbers?e.numbers.filter(n=>n.status==='on').length:0),0);
+  const activeOff=all.reduce((s,e)=>s+(e.numbers?e.numbers.filter(n=>n.status==='off').length:0),0);
+  const freeEntries=all.filter(e=>e.isFree).length;
+  const boundToEmp=real.reduce((s,e)=>s+(e.numbers?e.numbers.length:0),0);
+  const poolsFree=totalFreeNumbers();
+  const poolsTaken=APP.cabinets.reduce((s,cab)=>s+cabPools(cab).reduce((ss,p)=>ss+poolAnalysis(cab,p).taken,0),0);
+
+  const g1=el('div','grid stats');
+  g1.appendChild(stat('Всего номеров', totalNumbers,'info'));
+  g1.appendChild(stat('Активных (on)', activeOn,'ok'));
+  g1.appendChild(stat('Выключенных (off)', activeOff,'off'));
+  g1.appendChild(stat('Свободных записей', freeEntries,'warn', 'имя «Свободно» и варианты'));
+  g1.appendChild(stat('Привязано к сотр.', boundToEmp,''));
+  g1.appendChild(stat('Сотрудников', real.length,''));
+  c.appendChild(g1);
+
+  const g2=el('div','grid stats');
+  g2.style.gridTemplateColumns='repeat(auto-fit,minmax(220px,1fr))';
+  g2.appendChild(stat('Свободно в пулах', poolsFree,'ok'));
+  g2.appendChild(stat('Занято в пулах', poolsTaken,'off'));
+  c.appendChild(g2);
+  c.appendChild(el('div',null,'<div style="height:14px"></div>'));
+
+  const card=el('div','card');
+  card.innerHTML='<h3 style="margin:0 0 12px">По личным кабинетам</h3>';
+  if(!APP.cabinets.length){
+    card.appendChild(empty('Кабинеты не настроены. Добавьте кабинет в разделе «Кабинеты».'));
+  } else {
+    const rows=APP.cabinets.map(cab=>{
+      const cEmps=APP.employees.filter(e=>e.cabinetId===cab.id);
+      const cReal=cEmps.filter(e=>!e.isFree);
+      const cNums=cEmps.reduce((s,e)=>s+(e.numbers?e.numbers.length:0),0);
+      const cOn=cEmps.reduce((s,e)=>s+(e.numbers?e.numbers.filter(n=>n.status==='on').length:0),0);
+      const cOff=cEmps.reduce((s,e)=>s+(e.numbers?e.numbers.filter(n=>n.status==='off').length:0),0);
+      const cFree=cEmps.filter(e=>e.isFree).length;
+      const cPoolsFree=cabinetFreeCount(cab);
+      const cPoolsTaken=cabPools(cab).reduce((s,p)=>s+poolAnalysis(cab,p).taken,0);
+      return `<tr>
+        <td><b>${esc(cab.name)}</b></td>
+        <td class="num">${cReal.length}</td>
+        <td class="num">${cNums}</td>
+        <td><span class="badge on"><span class="dot"></span>${cOn}</span></td>
+        <td><span class="badge off"><span class="dot"></span>${cOff}</span></td>
+        <td><span class="badge warn"><span class="dot"></span>${cFree}</span></td>
+        <td class="num">${cPoolsFree}</td>
+        <td class="num">${cPoolsTaken}</td>
+      </tr>`;
+    }).join('');
+    card.appendChild(el('div','tbl-wrap', '<table><thead><tr><th>Кабинет</th><th>Сотр.</th><th>Номеров</th><th>on</th><th>off</th><th>«Свободно»</th><th>Пулы: свободно</th><th>Пулы: занято</th></tr></thead><tbody>'+rows+'</tbody></table>'));
+  }
+  c.appendChild(card);
+}
+
+/* ---------- фильтры (общий компонент) ---------- */
+function renderFilters(c, opts){
+  const f=APP.filters;
+  const wrap=el('div','toolbar');
+  const cabSel=opts.cabinet!==false;
+  wrap.appendChild(searchBox());
+  if(cabSel){
+    const s=el('select','sel');
+    s.innerHTML='<option value="all">Все кабинеты</option>'+APP.cabinets.map(c=>`<option value="${c.id}" ${f.cabinet===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
+    s.onchange=()=>{f.cabinet=s.value;APP.page=1; renderDirResults();};
+    wrap.appendChild(s);
+  }
+  if(opts.status){
+    const s=el('select','sel');
+    s.innerHTML=[['all','Любой статус'],['on','Есть активный'],['off','Все выключены'],['none','Без номеров'],['free','Свободные записи']].map(o=>`<option value="${o[0]}" ${f.status===o[0]?'selected':''}>${o[1]}</option>`).join('');
+    s.onchange=()=>{f.status=s.value;APP.page=1; renderDirResults();};
+    wrap.appendChild(s);
+  }
+  c.appendChild(wrap);
+}
+function searchBox(){
+  const w=el('div','search');
+  w.innerHTML='<span class="ic">🔍</span>';
+  const i=el('input'); i.id='dirSearch'; i.placeholder='Поиск: ФИО, добавочный, SIP, email… (Enter — искать)';
+  i.value=APP.filters.q;
+  const clr=el('button','search-clear'); clr.type='button'; clr.innerHTML='✕'; clr.title='Очистить';
+  clr.style.display=APP.filters.q?'':'none';
+  let t=null;
+  // Поиск обновляет только таблицу результатов (#dirResults), сама строка поиска не перестраивается —
+  // курсор не теряется при вводе/удалении символов. Debounce 350мс + Enter для немедленного поиска.
+  const apply=()=>{clearTimeout(t);APP.filters.q=i.value.trim();APP.page=1;clr.style.display=i.value.trim()?'':'none';renderDirResults();};
+  i.oninput=()=>{clearTimeout(t);t=setTimeout(apply,350);};
+  i.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); apply(); } });
+  clr.onclick=()=>{i.value='';apply();i.focus();};
+  w.appendChild(i); w.appendChild(clr);
+  return w;
+}
+
+function stat(lbl,val,cls,sub){
+  const d=el('div','card stat');
+  d.innerHTML='<div class="lbl">'+lbl+'</div><div class="val '+(cls||'')+'">'+val+'</div>'+(sub?'<div class="sub">'+sub+'</div>':'');
+  return d;
+}
+
+/* ---------- Справочник (сотрудники + CRUD + SIP) ---------- */
+function renderDirectory(c){
+  // Панель фильтров стабильна — не перестраивается при поиске/смене страницы/сортировке,
+  // поэтому курсор в строке поиска не теряется. Обновляется только #dirResults.
+  renderFilters(c,{status:true});
+  if(roleCan('canManageEmployees')){
+    c.appendChild(btn('＋ Создать сотрудника','ghost sm',()=>employeeModal()));
+    c.appendChild(el('div',null,'<div style="height:10px"></div>'));
+  }
+  const res=el('div'); res.id='dirResults';
+  c.appendChild(res);
+  renderDirResults();
+}
+function renderDirResults(){
+  const res=document.getElementById('dirResults');
+  if(!res) return;
+  res.innerHTML='';
+  const all=sortEmployees(filteredEmployees());
+  const total=all.length;
+  const freeN=all.filter(e=>e.isFree).length;
+  const between=el('div','between');
+  between.appendChild(el('div',null,
+    '<span class="badge on"><span class="dot"></span>активных: '+all.filter(e=>!e.isFree&&e.anyStatus==='on').length+'</span> '+
+    '<span class="badge off"><span class="dot"></span>выключено: '+all.filter(e=>!e.isFree&&e.anyStatus==='off').length+'</span> '+
+    '<span class="badge warn"><span class="dot"></span>свободных записей: '+freeN+'</span> '+
+    '<span class="pill">всего: '+total+'</span>'));
+  between.appendChild(csvBtn(all.map(e=>({
+    cabinet:e.cabinetName, extension:e.extension, name:e.name, sip:sipLabel(e),
+    line_id:lineLabel(e), email:e.email, mobile:e.mobile, department:e.department, position:e.position
+  })),'spravochnik.csv'));
+  res.appendChild(between);
+  if(!total){res.appendChild(empty('Сотрудники не найдены'));return;}
+  // пагинация
+  const ps=APP.pageSize;
+  const pages=Math.max(1,Math.ceil(total/ps));
+  if(APP.page>pages)APP.page=pages;
+  if(APP.page<1)APP.page=1;
+  const start=(APP.page-1)*ps;
+  const list=all.slice(start,start+ps);
+  const sortMark=col=>APP.sortCol===col?(APP.sortDir==='asc'?' ▲':' ▼'):'';
+  const t=el('div','tbl-wrap');
+  t.innerHTML='<table><thead><tr><th class="sortable" data-sort="name">ФИО'+sortMark('name')+'</th><th class="sortable" data-sort="ext">Доб.'+sortMark('ext')+'</th><th>SIP</th><th>Исходящий</th><th>Отдел</th><th>Кабинет</th><th>Статус</th>'+(roleCan('canManageEmployees')?'<th></th>':'')+'</tr></thead><tbody>'+
+    list.map(e=>{
+      const st = e.isFree ? '<span class="badge warn"><span class="dot"></span>свободно</span>'
+        : e.anyStatus==='on'?'<span class="badge on"><span class="dot"></span>активен</span>'
+        : e.anyStatus==='off'?'<span class="badge off"><span class="dot"></span>выключен</span>'
+        : '<span class="badge proto"><span class="dot"></span>нет номеров</span>';
+      const nameCell = e.isFree ? '<span class="free-name">'+esc(e.name)+'</span>' : esc(e.name);
+      const rowCls = e.isFree ? ' class="free-row"' : '';
+      const acts = roleCan('canManageEmployees')
+        ? '<button class="btn ghost sm" data-edit="'+e.cabinetId+':'+e.userId+'">✎</button> <button class="btn danger sm" data-del="'+e.cabinetId+':'+e.userId+'">🗑</button>'
+        : '';
+      return `<tr${rowCls}>
+        <td>${nameCell}</td>
+        <td><span class="ext">${esc(e.extension)||'—'}</span></td>
+        <td><span class="mono">${esc(sipLabel(e))||'<span class="muted">—</span>'}</span></td>
+        <td><span class="mono">${esc(lineLabel(e))||'<span class="muted">—</span>'}</span></td>
+        <td>${esc(e.department)||'<span class="muted">—</span>'}</td>
+        <td><span class="pill">${esc(e.cabinetName)}</span></td>
+        <td>${st}</td>
+        ${roleCan('canManageEmployees')?'<td>'+acts+'</td>':''}
+      </tr>`;
+    }).join('')+
+    '</tbody></table>';
+  res.appendChild(t);
+  // пагинатор: размер страницы + номера страниц
+  const pager=el('div','pager between');
+  pager.appendChild(el('div',null,'<span class="muted">Показано '+(start+1)+'–'+Math.min(start+ps,total)+' из '+total+'</span>'));
+  const size=el('select','sel');
+  [20,50,100].forEach(n=>{const o=el('option');o.value=n;o.textContent=n+' / стр';if(ps===n)o.selected=true;size.appendChild(o);});
+  size.onchange=()=>{APP.pageSize=Number(size.value);APP.page=1;renderDirResults();};
+  pager.appendChild(size);
+  const nav=el('div','seg');
+  const addBtn=(label,dis,active,fn)=>{const b=el('button');b.textContent=label;if(dis)b.disabled=true;if(active)b.classList.add('active');b.onclick=fn;nav.appendChild(b);};
+  const p=APP.page;
+  addBtn('‹',p<=1,false,()=>{APP.page=p-1;renderDirResults();});
+  let from=Math.max(1,p-3), to=Math.min(pages,from+6);
+  if(to-from<6)from=Math.max(1,to-6);
+  if(from>1){addBtn('1',false,p===1,()=>{APP.page=1;renderDirResults();});if(from>2)nav.appendChild(el('span',null,'…'));}
+  for(let i=from;i<=to;i++)addBtn(String(i),false,p===i,()=>{APP.page=i;renderDirResults();});
+  if(to<pages){if(to<pages-1)nav.appendChild(el('span',null,'…'));addBtn(String(pages),false,p===pages,()=>{APP.page=pages;renderDirResults();});}
+  addBtn('›',p>=pages,false,()=>{APP.page=p+1;renderDirResults();});
+  pager.appendChild(nav);
+  res.appendChild(pager);
+  setTimeout(()=>{
+    t.querySelectorAll('[data-sort]').forEach(th=>{
+      th.onclick=()=>{
+        const col=th.getAttribute('data-sort');
+        if(APP.sortCol===col){APP.sortDir=APP.sortDir==='asc'?'desc':'asc';}
+        else{APP.sortCol=col;APP.sortDir='asc';}
+        APP.page=1;renderDirResults();
+      };
+    });
+    t.querySelectorAll('[data-edit]').forEach(b=>{
+      const [cabId,uid]=b.getAttribute('data-edit').split(':');
+      b.onclick=()=>{ const e=APP.employees.find(x=>x.cabinetId===cabId && String(x.userId)===String(uid)); if(e) employeeModal(e); };
+    });
+    t.querySelectorAll('[data-del]').forEach(b=>{
+      const [cabId,uid]=b.getAttribute('data-del').split(':');
+      b.onclick=()=>{ const e=APP.employees.find(x=>x.cabinetId===cabId && String(x.userId)===String(uid)); if(e) deleteEmployee(e); };
+    });
+  },0);
+}
+
+/* ---------- Модалка сотрудника (+ SIP) ---------- */
+async function employeeModal(emp){
+  const isEdit = !!emp;
+  if(!APP.cabinets.length){ toast('Сначала добавьте кабинет','err'); return; }
+  const cabOpts = APP.cabinets.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  const cabField = isEdit
+    ? `<p class="hint" style="margin-top:-6px">Кабинет: <b>${esc((APP.cabinets.find(c=>c.id===emp.cabinetId)||{}).name||'')}</b> (нельзя изменить)</p>`
+    : `<div class="field"><label>Личный кабинет *</label><select id="eCab" class="sel" style="width:100%">${cabOpts}</select>
+         <p class="hint mb0" style="margin-top:6px">После выбора кабинета автоматически подгружаются роли, исходящие линии и домены; домен по умолчанию — из карточки кабинета.</p></div>`;
+  const L=(t,req)=>t+(req?' *':'');
+  openModal(isEdit?'Редактировать сотрудника':'Новый сотрудник',
+    cabField+
+    `<div class="field"><label>${L('ФИО',true)}</label><input id="eName" value="${esc(emp?emp.name:'')}" placeholder="Иванов Иван Иванович"></div>
+     <div class="row">
+       <div class="field" style="flex:1"><label>${L('Внутренний номер (extension)',true)}</label><input id="eExt" value="${esc(emp?emp.extension:'')}" inputmode="numeric" placeholder="30052"></div>
+       <div class="field" style="flex:1"><label>${L('Мобильный',!isEdit)}</label><input id="eMobile" value="${esc(emp?emp.mobile:'')}" placeholder="+7..."></div>
+     </div>
+     <div class="row">
+       <div class="field" style="flex:1"><label>${L('Роль (access_role_id)',true)}</label><div id="eRoleWrap">загрузка ролей…</div></div>
+       <div class="field" style="flex:1"><label>${L('Исходящий номер (line_id)',true)}</label><div id="eLineWrap">загрузка линий…</div></div>
+     </div>
+     <div class="row">
+       <div class="field" style="flex:1"><label>${L('Email',!isEdit)}</label><input id="eEmail" value="${esc(emp?emp.email:'')}" placeholder="name@mail.ru"></div>
+       <div class="field" style="flex:1"><label>${L('Должность',false)}</label><input id="ePosition" value="${esc(emp?emp.position:'')}"></div>
+     </div>
+     <div class="field"><label>${L('Отдел',false)}</label><input id="eDept" value="${esc(emp?emp.department:'')}"></div>
+     <div class="sub-h">SIP-учётка ${isEdit?'(привязана к сотруднику)':''}</div>
+     <div class="row">
+       <div class="field" style="flex:2"><label>${L('SIP-логин',!isEdit)}</label><input id="eSipLogin" value="${esc(emp?sipLabel(emp).split('@')[0]:'')}" placeholder="sipLogin"></div>
+       <div class="field" style="flex:2"><label>${L('Домен',!isEdit)}</label><div id="eDomainWrap">загрузка доменов…</div></div>
+     </div>
+     <div class="field"><label>Пароль SIP ${isEdit?'(пусто — не менять)':'* (генерируется автоматически)'}</label>
+       <div class="row" style="gap:8px;align-items:center">
+         <input id="eSipPass" type="text" style="flex:1" placeholder="${isEdit?'оставьте пустым, чтобы не менять':'генерируется…'}" value="${isEdit?'':genPassword()}">
+         <button class="btn ghost sm" type="button" id="eGenPass">🎲 Сгенерировать</button>
+       </div></div>
+     <div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="eSave">Сохранить</button></div>`
+  ,'wide');
+  $('#eGenPass').onclick=()=>{ $('#eSipPass').value=genPassword(); };
+
+  // загрузка ролей/линий/доменов для выбранного кабинета + авто-домен из карточки кабинета
+  async function loadDeps(cabId){
+    const roleWrap=$('#eRoleWrap'), lineWrap=$('#eLineWrap'), domWrap=$('#eDomainWrap');
+    if(!roleWrap) return; // модалка уже закрыта
+    roleWrap.innerHTML='загрузка ролей…'; lineWrap.innerHTML='загрузка линий…'; domWrap.innerHTML='загрузка доменов…';
+    const cabDomain = (APP.cabinets.find(c=>c.id===cabId)||{}).domain||'';
+    const empSipDomain = emp && sipLabel(emp).includes('@') ? sipLabel(emp).split('@').slice(1).join('@') : '';
+    let prefDomain = empSipDomain || cabDomain;
+    const [rolesR, linesR, domainsR] = await Promise.all([
+      apiMangoGet('roles', cabId).catch(e=>({__error:e.message})),
+      apiMangoGet('lines', cabId).catch(e=>({__error:e.message})),
+      apiMangoGet('domains', cabId).catch(e=>({__error:e.message})),
+    ]);
+    // роли
+    roleWrap.innerHTML='';
+    const rolesArr = (rolesR && !rolesR.__error && Array.isArray(rolesR.roles)) ? rolesR.roles : [];
+    if(rolesArr.length){
+      const s=el('select','sel'); s.style.width='100%';
+      rolesArr.forEach(r=>{ const o=el('option',{value:r.role_id}); o.textContent=(r.name||String(r.role_id))+' ('+r.role_id+')'; o.value=r.role_id; if(emp&&String(emp.accessRoleId)===String(r.role_id))o.selected=true; s.appendChild(o); });
+      roleWrap.appendChild(s);
+    } else {
+      const i=el('input'); i.placeholder='role_id (например 10451)'; i.value=emp?String(emp.accessRoleId||''):'';
+      if(rolesR&&rolesR.__error) roleWrap.appendChild(el('div','hint',esc(rolesR.__error)));
+      roleWrap.appendChild(i);
+    }
+    // линии (фильтр region!=='sip'); текущую линию сотрудника сохраняем, даже если её нет в списке
+    lineWrap.innerHTML='';
+    const linesArr = (linesR && !linesR.__error && Array.isArray(linesR.lines)) ? linesR.lines : [];
+    if(linesArr.length){
+      const s=el('select','sel'); s.style.width='100%';
+      const o0=el('option'); o0.value=''; o0.textContent='— не указан —'; s.appendChild(o0);
+      let matched=false;
+      linesArr.filter(l=>l.region!=='sip').forEach(l=>{ const o=el('option',{value:l.line_id}); o.textContent=(l.number||'')+(l.name?' · '+l.name:''); o.value=l.line_id; if(emp&&String(emp.lineId)===String(l.line_id)){o.selected=true;matched=true;} s.appendChild(o); });
+      if(emp && emp.lineId && !matched){ const o=el('option',{value:emp.lineId}); o.textContent='текущая: '+emp.lineId; o.value=emp.lineId; o.selected=true; s.appendChild(o); }
+      lineWrap.appendChild(s);
+    } else {
+      const i=el('input'); i.placeholder='line_id'; i.value=emp?String(emp.lineId||''):'';
+      if(linesR&&linesR.__error) lineWrap.appendChild(el('div','hint',esc(linesR.__error)));
+      lineWrap.appendChild(i);
+    }
+    // домен: select из API + cabinet.domain (авто-выбор); fallback на text input
+    domWrap.innerHTML='';
+    const domainsArr = (domainsR && !domainsR.__error && Array.isArray(domainsR.domains)) ? domainsR.domains : [];
+    if(!prefDomain && domainsArr.length) prefDomain = domainsArr[0];
+    const domList=[...domainsArr];
+    if(prefDomain && !domList.includes(prefDomain)) domList.unshift(prefDomain);
+    if(domList.length){
+      const s=el('select','sel'); s.style.width='100%';
+      const o0=el('option'); o0.value=''; o0.textContent='— выбрать домен —'; s.appendChild(o0);
+      domList.forEach(d=>{ const o=el('option',{value:d}); o.textContent=d; o.value=d; if(prefDomain && d===prefDomain)o.selected=true; s.appendChild(o); });
+      domWrap.appendChild(s);
+    } else {
+      const i=el('input'); i.placeholder='vpbxXXXXXX.mangosip.ru'; i.value=prefDomain||'';
+      if(domainsR&&domainsR.__error) domWrap.appendChild(el('div','hint',esc(domainsR.__error)));
+      domWrap.appendChild(i);
+    }
+  }
+  const initialCabId = isEdit ? emp.cabinetId : (APP.cabinets[0]?APP.cabinets[0].id:null);
+  const cabSel=$('#eCab');
+  if(cabSel) cabSel.onchange=()=>loadDeps(cabSel.value);
+  await loadDeps(initialCabId);
+
+  $('#eSave').onclick=async()=>{
+    const cabId = isEdit ? emp.cabinetId : (cabSel?cabSel.value:initialCabId);
+    const roleWrap=$('#eRoleWrap'), lineWrap=$('#eLineWrap'), domWrap=$('#eDomainWrap');
+    const rv = roleWrap.querySelector('select,input');
+    const lv = lineWrap.querySelector('select,input');
+    const dv = domWrap.querySelector('select,input');
+    const name=$('#eName').value.trim();
+    const extension=$('#eExt').value.trim();
+    const access_role_id=rv?rv.value.trim():'';
+    const line_id=lv?lv.value.trim():'';
+    const domain=dv?dv.value.trim():'';
+    const sipLogin=$('#eSipLogin').value.trim();
+    const sipPass=$('#eSipPass').value;
+    const email=$('#eEmail').value.trim(), mobile=$('#eMobile').value.trim(),
+          position=$('#ePosition').value.trim(), department=$('#eDept').value.trim();
+    // валидация: при создании — все поля; при редактировании — структурные (ФИО/доб./роль/исходящий)
+    const missing=[];
+    if(!name)missing.push('ФИО');
+    if(!extension)missing.push('добавочный');
+    if(!access_role_id)missing.push('роль');
+    if(!line_id)missing.push('исходящий номер');
+    if(!isEdit){
+      if(!mobile)missing.push('мобильный');
+      if(!email)missing.push('email');
+      if(!sipLogin)missing.push('SIP-логин');
+      if(!domain)missing.push('домен');
+      if(!sipPass)missing.push('пароль SIP');
+    }
+    if(missing.length){ toast('Заполните обязательные поля: '+missing.join(', '),'err'); return; }
+    // Проверка дубликата по уже загруженным сотрудникам. Mango возвращает 3100 при создании
+    // с уже занятым extension или mobile — это самая частая причина «непонятной» ошибки 3100
+    // (по doc extension/mobile не обязаны быть уникальными, но платформа их всё равно проверяет).
+    {
+      const meId = String(emp && emp.userId || '');
+      const dup = APP.employees.find(e => e.cabinetId===cabId && String(e.userId)!==meId &&
+        (String(e.extension||'')===extension || (mobile && String(e.mobile||'')===mobile)));
+      if(dup){
+        const fld = String(dup.extension||'')===extension ? 'Добавочный '+extension : 'Мобильный '+mobile;
+        if(!confirm(fld+' уже используется у сотрудника «'+(dup.name||'?')+'» — Mango вернёт ошибку 3100. Продолжить?')) return;
+      }
+    }
+    // Mango требует use_status и use_cc_numbers в каждом member/create и member/update
+    // (присутствуют в обоих примерах API; без них — result 3100 «неверные параметры команды»).
+    // update — partial: user_id + use_status/use_cc_numbers (текущие значения сотрудника) + только изменённые поля.
+    // create — обязательные (name/access_role_id/extension) + use_status/use_cc_numbers + опциональные (только если непустые).
+    const useStatus = String(emp ? (emp.useStatus ?? '1') : '1');
+    const useCcNumbers = String(emp ? (emp.useCcNumbers ?? '1') : '1');
+    let member;
+    if(isEdit){
+      member={ user_id:String(emp.userId), use_status:useStatus, use_cc_numbers:useCcNumbers };
+      if(name!==(emp.name||'')) member.name=name;
+      if(extension!==(emp.extension||'')) member.extension=extension;
+      if(access_role_id!==String(emp.accessRoleId||'')) member.access_role_id=access_role_id;
+      if(email!==(emp.email||'')) member.email=email;
+      if(mobile!==(emp.mobile||'')) member.mobile=mobile;
+      if(position!==(emp.position||'')) member.position=position;
+      if(department!==(emp.department||'')) member.department=department;
+      if(line_id && line_id!==String(emp.lineId||'')) member.line_id=line_id;
+    } else {
+      member={ name, extension, access_role_id, use_status:useStatus, use_cc_numbers:useCcNumbers };
+      if(email) member.email=email;
+      if(mobile) member.mobile=mobile;
+      if(position) member.position=position;
+      if(department) member.department=department;
+      if(line_id) member.line_id=line_id;
+    }
+    let userId = emp ? String(emp.userId) : null;
+    // 1) member/create|update — критично: при ошибке данные сотрудника НЕ сохранены
+    try{
+      if(isEdit){
+        await apiMangoCall(cabId,'member/update',member);
+      } else {
+        const r=await apiMangoCall(cabId,'member/create',member);
+        userId = String(r.user_id || (r.result && r.user_id) || '');
+        if(!userId){ throw new Error('member/create не вернул user_id: '+JSON.stringify(r)); }
+      }
+    }catch(e){
+      toast((isEdit?'Не удалось сохранить сотрудника':'Не удалось создать сотрудника')+': '+e.message,'err');
+      return;
+    }
+    // 2) SIP — best-effort: ошибка SIP не откатывает уже сохранённого сотрудника
+    //    (именно поэтому раньше при успешном member/update всё равно «писало 3100» —
+    //     ошибка приходила из sip/update/sip/create, хотя данные сотрудника уже записались).
+    let sipNote='';
+    if(sipLogin){
+      try{
+        let existingSip=null;
+        if(isEdit){
+          try{
+            const sipsR=await apiMangoGet('sips',cabId);
+            const arr=Array.isArray(sipsR.data)?sipsR.data:[];
+            const found=arr.find(x=>String(x.user_id)===String(userId));
+            if(found && Array.isArray(found.sips) && found.sips.length) existingSip=found.sips[0];
+          }catch(e){ /* sip-записи недоступны — создадим новую */ }
+        }
+        if(existingSip && existingSip.id){
+          // обновляем SIP только если login/domain/password действительно изменились —
+          // повторная отправка тех же значений даёт result 31XX.
+          // Ответ /vpbx/sips содержит РАЗДЕЛЬНЫЕ поля login и domain (поля number нет).
+          const curLogin=String(existingSip.login||'');
+          const curDomain=String(existingSip.domain||'');
+          if(sipLogin!==curLogin || domain!==curDomain || sipPass){
+            const sup={sip_id:String(existingSip.id), login:sipLogin, domain};
+            if(sipPass) sup.password=sipPass;
+            await apiMangoCall(cabId,'sip/update',sup);
+          }
+        } else {
+          if(!sipPass){ sipNote=' (SIP: не указан пароль — учётка не создана)'; }
+          else { await apiMangoCall(cabId,'sip/create',{user_id:userId, login:sipLogin, domain, password:sipPass}); }
+        }
+      }catch(e){ sipNote=' (SIP: '+e.message+')'; }
+    } else if(isEdit){
+      // логин очищен — удалим существующий SIP, если есть
+      try{
+        const sipsR=await apiMangoGet('sips',cabId);
+        const arr=Array.isArray(sipsR.data)?sipsR.data:[];
+        const found=arr.find(x=>String(x.user_id)===String(userId));
+        if(found && Array.isArray(found.sips) && found.sips.length){
+          await apiMangoCall(cabId,'sip/delete',{sip_id:String(found.sips[0].id)});
+        }
+      }catch(e){ sipNote=' (SIP: '+e.message+')'; }
+    }
+    closeModal();
+    if(sipNote) toast((isEdit?'Сотрудник сохранён, но':'Сотрудник создан, но')+sipNote,'err');
+    else toast(isEdit?'Сотрудник обновлён':'Сотрудник создан','ok');
+    await refreshData(false);
+  };
+}
+async function deleteEmployee(emp){
+  if(!emp || !emp.userId){ toast('Нет user_id для удаления','err'); return; }
+  if(!confirm('Удалить сотрудника «'+emp.name+'» (доб. '+emp.extension+')? Вместе с сотрудником будут удалены его SIP-учётки.')) return;
+  const uid=String(emp.userId);
+  let sipNote='';
+  try{
+    // 1) ОЧИСТКА ПРИВЯЗОК. Очищаем исходящую линию (line_id="") и средства дозвона (numbers=[]).
+    //    По доку: «если удалить номер из карточки сотрудника, соответствующая sip-учетка будет
+    //    удалена» — поэтому numbers=[] автоматически убирает и SIP-учётки, привязанные как номера.
+    //    Без этой очистки member/delete ранее возвращал 31XX (у сотрудника ещё оставались привязки).
+    //    Это ВАЖНО делать ПЕРЕД member/delete.
+    try{
+      await apiMangoCall(emp.cabinetId,'member/update',{
+        user_id:uid,
+        use_status:String(emp.useStatus??'1'),
+        use_cc_numbers:String(emp.useCcNumbers??'1'),
+        line_id:'',
+        numbers:[]
+      });
+    }catch(e){ /* не критично — попробуем удалить сотрудника как есть */ }
+    // 2) удаляем сотрудника
+    await apiMangoCall(emp.cabinetId,'member/delete',{user_id:uid});
+    // 3) best-effort: перепроверяем SIP-учётки. Шаг 1 уже удалил SIP, привязанные как номера,
+    //    но мог остаться «висячий» SIP. sip/delete напрямую на активной учётке давал result 5218
+    //    (ошибка сервера) — поэтому повторяем уже ПОСЛЕ удаления сотрудника, и только для тех,
+    //    что реально числятся за user_id (чтобы не шуметь ошибками об уже удалённых).
+    try{
+      const sipsR=await apiMangoGet('sips',emp.cabinetId);
+      const arr=Array.isArray(sipsR.data)?sipsR.data:[];
+      const found=arr.find(x=>String(x.user_id)===uid);
+      if(found && Array.isArray(found.sips) && found.sips.length){
+        const errs=[];
+        for(const s of found.sips){
+          if(s.id){ try{ await apiMangoCall(emp.cabinetId,'sip/delete',{sip_id:String(s.id)}); }catch(e){ errs.push(String(s.id)+': '+e.message); } }
+        }
+        if(errs.length) sipNote=' (SIP не удалён: '+errs.join('; ')+')';
+      }
+    }catch(e){ /* sips недоступны — не критично */ }
+    toast('Сотрудник удалён'+sipNote, sipNote?'err':'ok');
+    await refreshData(false);
+  }catch(e){
+    toast('Удалить сотрудника не удалось: '+e.message,'err');
+  }
+}
+
+/* ---------- Пулы номеров (с раскрытием скрытых) ---------- */
+function renderPools(c){
+  const rows=[]; let totalTaken=0, totalFree=0;
+  APP.cabinets.forEach(cab=>{
+    cabPools(cab).forEach(p=>{
+      const a=poolAnalysis(cab,p);
+      rows.push({cab,pool:p,a});
+      totalTaken+=a.taken; totalFree+=a.free;
+    });
+  });
+  const head=el('div','between');
+  head.innerHTML='<div><h3 style="margin:0">Пулы номеров</h3><p class="hint mb0">Занятость диапазонов по кабинетам и пулам. Свободные добавочные — клик копирует номер. Если номеров больше 80 — кнопка «показать все» раскрывает остальные, повторный клик («скрыть») — сворачивает.</p></div>';
+  c.appendChild(head);
+  c.appendChild(el('div',null,'<div style="height:14px"></div>'));
+  const grid=el('div','grid stats');
+  grid.style.gridTemplateColumns='repeat(auto-fit,minmax(160px,1fr))';
+  grid.appendChild(stat('Занято', totalTaken,'off'));
+  grid.appendChild(stat('Свободно', totalFree,'ok'));
+  c.appendChild(grid);
+  c.appendChild(el('div',null,'<div style="height:14px"></div>'));
+  if(!rows.length){ c.appendChild(empty('Пулы не заданы. Укажите диапазоны в «Кабинеты» → ✎.')); }
+  APP.cabinets.forEach(cab=>{
+    const pools=cabPools(cab);
+    let cabTaken=0, cabFree=0;
+    pools.forEach(p=>{const a=poolAnalysis(cab,p); cabTaken+=a.taken; cabFree+=a.free;});
+    const card=el('div','card');
+    card.innerHTML='<h3>'+esc(cab.name)+(pools.length?(' · занято '+cabTaken+' / свободно '+cabFree):' · без пулов')+'</h3>';
+    if(pools.length){
+      pools.forEach((p,i)=>{
+        const a=poolAnalysis(cab,p);
+        const line=el('div'); line.style.cssText='margin-top:10px';
+        line.innerHTML='<div class="between" style="align-items:baseline"><b>Пул '+(i+1)+' · '+a.start+'–'+a.end+'</b><span class="muted">занято '+a.taken+' · свободно '+a.free+'</span></div>';
+        const chips=el('div','tag-list'); chips.style.marginTop='6px';
+        renderPoolChips(chips, a.freeList);
+        line.appendChild(chips);
+        card.appendChild(line);
+      });
+    } else {
+      const freeNums=APP.employees.filter(e=>e.cabinetId===cab.id && e.isFree);
+      const line=el('div'); line.style.cssText='margin-top:8px';
+      line.innerHTML='<div class="muted">Без пулов — свободными считаются записи «Свободно».</div>';
+      const chips=el('div','tag-list'); chips.style.marginTop='6px';
+      if(!freeNums.length){chips.appendChild(el('span','pill','нет свободных'));}
+      else{freeNums.forEach(n=>{const b=el('button','btn ghost sm',esc(n.extension||''));b.onclick=()=>copyText(n.extension||'','Добавочный ');chips.appendChild(b);});}
+      line.appendChild(chips);
+      card.appendChild(line);
+    }
+    c.appendChild(card);
+  });
+}
+/* Рендер чипов свободных добавочных с раскрытием: первые MAX видны, далее
+ * кнопка-тумблер «показать все (N)» ↔ «скрыть». */
+function renderPoolChips(chips, freeList){
+  chips.innerHTML='';
+  if(!freeList.length){ chips.appendChild(el('span','pill','нет свободных')); return; }
+  const MAX=80;
+  const tailChips=[];
+  freeList.forEach((s,idx)=>{
+    const b=el('button','btn ghost sm',s); b.onclick=()=>copyText(s,'Добавочный ');
+    if(idx>=MAX){ b.style.display='none'; tailChips.push(b); }
+    chips.appendChild(b);
+  });
+  if(freeList.length>MAX){
+    const more=el('button','btn ghost sm','показать все ('+(freeList.length-MAX)+')');
+    more.style.borderColor='var(--brand)';
+    let expanded=false;
+    more.onclick=()=>{
+      expanded=!expanded;
+      tailChips.forEach(b=>b.style.display = expanded?'':'none');
+      more.textContent = expanded ? 'скрыть' : 'показать все ('+(freeList.length-MAX)+')';
+    };
+    chips.appendChild(more);
+  }
+}
+
+/* ---------- Кабинеты ---------- */
+function renderCabinets(c){
+  const canManage = roleCan('canManagePools')||roleCan('canManageCabinets');
+  const isAdmin = roleCan('canManageCabinets');
+  const head=el('div','between');
+  head.innerHTML='<div><h3 style="margin:0">Личные кабинеты Mango</h3><p class="hint mb0">Каждый кабинет — отдельная ВАТС со своей нумерацией. '+(isAdmin?'Полный доступ: поля, ключи, пулы. Домен SIP подтягивается автоматически из API кабинета.':(canManage?'Доступ менеджера: только пулы добавочных.':''))+'</p></div>';
+  if(isAdmin) head.appendChild(btn('＋ Добавить кабинет','ghost sm',()=>cabinetModal()));
+  c.appendChild(head);
+  c.appendChild(el('div',null,'<div style="height:14px"></div>'));
+  if(!APP.cabinets.length){c.appendChild(empty('Кабинеты не настроены'));return;}
+  const t=el('div','tbl-wrap');
+  t.innerHTML='<table><thead><tr><th>Название</th><th>VPBX ID</th><th>API key</th><th>API salt</th><th>Пулы</th><th>Сотр.</th><th></th></tr></thead><tbody>'+
+    APP.cabinets.map(cab=>{
+      const cnt=APP.employees.filter(e=>e.cabinetId===cab.id && !e.isFree).length;
+      const ps=cabPools(cab);
+      const poolTxt = ps.length ? ps.map(p=>p.start+'–'+p.end).join(', ') : '<span class="muted">—</span>';
+      const acts = canManage
+        ? '<button class="btn ghost sm" data-edit="'+cab.id+'">✎</button>'+(isAdmin?' <button class="btn danger sm" data-del="'+cab.id+'">🗑</button>':'')
+        : '<span class="muted">—</span>';
+      return `<tr>
+        <td><b>${esc(cab.name)}</b></td>
+        <td><span class="mono">${esc(cab.vpbx_id||'—')}</span></td>
+        <td><span class="mono">${esc(maskKey(cab.api_key))}</span></td>
+        <td><span class="mono">${maskKey(cab.api_salt)}</span></td>
+        <td><span class="mono">${poolTxt}</span></td>
+        <td class="num">${cnt}</td>
+        <td>${acts}</td>
+      </tr>`;
+    }).join('')+
+    '</tbody></table>';
+  c.appendChild(t);
+  setTimeout(()=>{
+    t.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>cabinetModal(b.getAttribute('data-edit')));
+    t.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>deleteCabinet(b.getAttribute('data-del')));
+  },0);
+}
+function maskKey(k){if(!k)return '—';const s=String(k);if(s.length<=6)return '••••';return s.slice(0,3)+'••••'+s.slice(-3);}
+
+function cabinetModal(id){
+  const cab = id?APP.cabinets.find(c=>c.id===id):{name:'',vpbx_id:'',api_key:'',api_salt:'',domain:'',pools:[]};
+  const pools = cabPools(cab);
+  const isAdmin = roleCan('canManageCabinets');
+  const isManager = !isAdmin && roleCan('canManagePools');
+  const RO = isManager ? 'disabled' : ''; // менеджер не правит ключи/домен/название
+  openModal(id?'Редактировать кабинет':'Новый кабинет', `
+    <div class="field"><label>Название кабинета *</label><input id="cName" value="${esc(cab.name)}" placeholder="Головной офис" ${RO}></div>
+    <div class="row">
+      <div class="field" style="flex:1"><label>VPBX ID (id ВАТС)</label><input id="cVpbx" value="${esc(cab.vpbx_id)}" placeholder="vpbx_main" ${RO}></div>
+      <div class="field" style="flex:1"><label>vpbx_api_key *</label><input id="cKey" value="${esc(cab.api_key||'')}" placeholder="ID вида ghyT..." ${RO}></div>
+    </div>
+    <div class="field"><label>vpbx_api_secret (salt) *</label><input id="cSalt" value="${esc(cab.api_salt||'')}" placeholder="секретный ключ подписи" ${RO}></div>
+    <p class="hint">Домен SIP подтягивается автоматически из API кабинета (метод domains) при создании/редактировании сотрудника — отдельное поле не требуется.</p>
+    <div class="card" style="background:var(--panel2);padding:12px;margin-bottom:14px;border:1px solid var(--border)">
+      <div class="between"><div style="font-size:.82rem;color:var(--muted)">Пулы добавочных номеров</div>
+        <button class="btn ghost sm" id="cAddPool" type="button">＋ Пул</button></div>
+      <div id="cPools" style="margin-top:8px"></div>
+      <p class="hint" style="margin:6px 0 0">Несколько диапазонов внутренней нумерации. Среди добавочных пула ищутся свободные для выдачи новым сотрудникам.</p>
+    </div>
+    <p class="hint">${isManager?'Вы можете редактировать только пулы. Изменение названия и ключей недоступно — обратитесь к администратору.':'api_key и salt берутся в личном кабинете Mango → API. Хранятся на сервере, в браузер не возвращаются (маска •••• — ключ не меняется, если не ввести заново).'}</p>
+    <div class="actions">
+      <button class="btn ghost" onclick="closeModal()">Отмена</button>
+      <button class="btn" id="cSave">Сохранить</button>
+    </div>
+  `,'wide');
+  const poolsBox=$('#cPools');
+  const poolRow=(name,start,end)=>{
+    const r=el('div','pool-row');
+    r.innerHTML=`<input class="pName" placeholder="название (Пул 1)" value="${esc(name)}">
+      <input class="pStart" placeholder="с" inputmode="numeric" value="${esc(start)}">
+      <input class="pEnd" placeholder="по" inputmode="numeric" value="${esc(end)}">
+      <button class="btn danger sm pDel" type="button">✕</button>`;
+    r.querySelector('.pDel').onclick=()=>r.remove();
+    poolsBox.appendChild(r);
+  };
+  pools.forEach(p=>poolRow(p.name,p.start,p.end));
+  if(!pools.length) poolRow('','','');
+  $('#cAddPool').onclick=()=>poolRow('','','');
+  $('#cSave').onclick=async()=>{
+    const poolsOut=[];
+    poolsBox.querySelectorAll('.pool-row').forEach(r=>{
+      const name=r.querySelector('.pName').value.trim();
+      const ps=r.querySelector('.pStart').value.trim(), pe=r.querySelector('.pEnd').value.trim();
+      if(ps||pe){
+        const start=parseInt(ps,10), end=parseInt(pe,10);
+        if(!(start>=0)||!(end>=start)){return;}
+        poolsOut.push({name:name||('Пул '+(poolsOut.length+1)), start, end});
+      }
+    });
+    const obj={id:id||undefined, pools:poolsOut};
+    if(isAdmin){
+      obj.name=$('#cName').value.trim();
+      obj.vpbx_id=$('#cVpbx').value.trim();
+      obj.api_key=$('#cKey').value.trim();
+      obj.api_salt=$('#cSalt').value.trim();
+      if(!obj.name||!obj.api_key||!obj.api_salt){toast('Заполните название, api_key и salt','err');return;}
+    } else if(!id){
+      toast('Менеджер не может создавать кабинеты','err'); return;
+    }
+    try{
+      await apiSaveCabinet(obj);
+      APP.cabinets = await apiGetCabinets();
+      closeModal(); toast('Кабинет сохранён','ok');
+      await refreshData(false);
+    }catch(e){toast(e.message,'err');}
+  };
+}
+async function deleteCabinet(id){
+  const cab=APP.cabinets.find(c=>c.id===id); if(!cab)return;
+  if(!confirm('Удалить кабинет «'+cab.name+'»?'))return;
+  try{await apiDeleteCabinet(id); APP.cabinets=await apiGetCabinets(); toast('Кабинет удалён','ok'); await refreshData(false);}
+  catch(e){toast(e.message,'err');}
+}
+
+/* ---------- Пользователи (RBAC) ---------- */
+function renderUsers(c){
+  if(!roleCan('canManageUsers')){c.appendChild(empty('Нет доступа'));return;}
+  const head=el('div','between');
+  head.innerHTML='<div><h3 style="margin:0">Пользователи приложения</h3><p class="hint mb0">RBAC: администратор / менеджер.</p></div>';
+  head.appendChild(btn('＋ Добавить','ghost sm',()=>userModal()));
+  c.appendChild(head); c.appendChild(el('div',null,'<div style="height:14px"></div>'));
+  apiGetUsers().then(users=>{
+    const t=el('div','tbl-wrap');
+    t.innerHTML='<table><thead><tr><th>Логин</th><th>Имя</th><th>Роль</th><th></th></tr></thead><tbody>'+
+      users.map(u=>`<tr>
+        <td><span class="mono">${esc(u.user)}</span></td>
+        <td>${esc(u.name||u.user)}</td>
+        <td><span class="badge role">${ROLES[u.role]?ROLES[u.role].label:u.role}</span></td>
+        <td><button class="btn ghost sm" data-edit="${u.id}">✎</button> <button class="btn danger sm" data-del="${u.id}">🗑</button></td>
+      </tr>`).join('')+'</tbody></table>';
+    c.appendChild(t);
+    t.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>userModal(b.getAttribute('data-edit'),users));
+    t.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>deleteUser(b.getAttribute('data-del'),users));
+  });
+}
+function userModal(id, usersCache){
+  const users = usersCache || [];
+  const u = id?users.find(x=>x.id===id):{user:'',name:'',role:'manager',pass:''};
+  openModal(id?'Редактировать пользователя':'Новый пользователь',`
+    <div class="field"><label>Логин *</label><input id="uUser" value="${esc(u.user)}"></div>
+    <div class="field"><label>Имя</label><input id="uName" value="${esc(u.name||'')}"></div>
+    <div class="field"><label>Роль *</label>
+      <select id="uRole" class="sel" style="width:100%">
+        ${Object.keys(ROLES).map(r=>`<option value="${r}" ${u.role===r?'selected':''}>${ROLES[r].label}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>Пароль ${id?'(оставьте пустым — не менять)':'*'}</label><input id="uPass" type="password" placeholder="••••••"></div>
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="uSave">Сохранить</button></div>
+  `);
+  $('#uSave').onclick=async()=>{
+    const obj={id:id||undefined, user:$('#uUser').value.trim(), name:$('#uName').value.trim(), role:$('#uRole').value, pass:$('#uPass').value};
+    if(!obj.user||(!id&&!obj.pass)){toast('Заполните логин и пароль','err');return;}
+    try{await apiSaveUser(obj); closeModal(); toast('Пользователь сохранён','ok'); renderView();}
+    catch(e){toast(e.message,'err');}
+  };
+}
+async function deleteUser(id, usersCache){
+  const u=(usersCache||[]).find(x=>x.id===id); if(!u)return;
+  if(u.user===APP.session.user){toast('Нельзя удалить себя','err');return;}
+  if(!confirm('Удалить пользователя «'+u.user+'»?'))return;
+  try{await apiDeleteUser(id); toast('Удалён','ok'); renderView();}catch(e){toast(e.message,'err');}
+}
+
+/* ---------- Журнал аудита (admin) ---------- */
+function renderAudit(c){
+  if(!roleCan('canViewAudit')){c.appendChild(empty('Нет доступа'));return;}
+  const head=el('div','between');
+  head.innerHTML='<div><h3 style="margin:0">Журнал действий</h3><p class="hint mb0">JSONL: входы, CRUD пользователей/кабинетов, сотрудники/SIP. Новые — сверху.</p></div>';
+  c.appendChild(head);
+  c.appendChild(el('div',null,'<div style="height:10px"></div>'));
+
+  const f=APP.audit.filters;
+  const bar=el('div','toolbar');
+  // пользователь
+  const us=el('select','sel');
+  us.innerHTML='<option value="">Все пользователи</option>'+APP.audit.users.map(u=>`<option value="${esc(u)}" ${f.user===u?'selected':''}>${esc(u)}</option>`).join('');
+  us.onchange=()=>{ f.user=us.value; APP.audit.page=0; loadAudit(); };
+  bar.appendChild(us);
+  // действие
+  const as=el('select','sel');
+  as.innerHTML='<option value="">Все действия</option>'+APP.audit.actions.map(a=>`<option value="${esc(a)}" ${f.action===a?'selected':''}>${esc(a)}</option>`).join('');
+  as.onchange=()=>{ f.action=as.value; APP.audit.page=0; loadAudit(); };
+  bar.appendChild(as);
+  // даты
+  const fromIn=el('input'); fromIn.type='date'; fromIn.value=f.from; fromIn.className='sel';
+  fromIn.onchange=()=>{ f.from=fromIn.value; APP.audit.page=0; loadAudit(); };
+  const toIn=el('input'); toIn.type='date'; toIn.value=f.to; toIn.className='sel';
+  toIn.onchange=()=>{ f.to=toIn.value; APP.audit.page=0; loadAudit(); };
+  bar.appendChild(el('span',null,'с')); bar.appendChild(fromIn);
+  bar.appendChild(el('span',null,'по')); bar.appendChild(toIn);
+  bar.appendChild(btn(f.errors?'✓ Только ошибки':'Только ошибки', f.errors?'sm':'ghost sm',()=>{ f.errors=!f.errors; APP.audit.page=0; renderView(); }));
+  bar.appendChild(btn('Сбросить','ghost sm',()=>{ f.user='';f.action='';f.from='';f.to='';f.errors=false;APP.audit.page=0; renderView(); }));
+  // скачать
+  bar.appendChild(btn('⬇ Скачать','ghost sm',async()=>{
+    try{
+      const blob=await apiAuditDownload({user:f.user,action:f.action,from:f.from,to:f.to});
+      const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='audit-'+new Date().toISOString().slice(0,10)+'.jsonl'; a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1000); toast('Журнал скачан','ok');
+    }catch(e){toast(e.message,'err');}
+  }));
+  c.appendChild(bar);
+
+  // кнопки очистки
+  const clr=el('div','between');
+  clr.style.marginBottom='10px';
+  clr.innerHTML='<span class="hint mb0">«Очистить старше» удаляет записи выбранного срока; «Очистить всё» — весь журнал. Необратимо.</span>';
+  const cw=el('div','row');
+  cw.appendChild(btn('Очистить старше 1 мес','danger sm',()=>clearAudit(30)));
+  cw.appendChild(btn('Очистить старше 6 мес','danger sm',()=>clearAudit(180)));
+  cw.appendChild(btn('Очистить всё','danger sm',()=>clearAuditAll()));
+  clr.appendChild(cw);
+  c.appendChild(clr);
+
+  const tableBox=el('div'); tableBox.id='auditTable';
+  c.appendChild(tableBox);
+  const pagerBox=el('div'); pagerBox.id='auditPager';
+  c.appendChild(pagerBox);
+  loadAudit();
+}
+async function loadAudit(){
+  const tableBox=$('#auditTable'), pagerBox=$('#auditPager');
+  if(!tableBox) return;
+  tableBox.innerHTML='<div class="card empty">загрузка…</div>';
+  const f=APP.audit.filters;
+  const offset=APP.audit.page*APP.audit.pageSize;
+  try{
+    const r=await apiAuditGet({limit:APP.audit.pageSize, offset, user:f.user, action:f.action, from:f.from, to:f.to, errors:f.errors?'1':''});
+    APP.audit.items=r.items; APP.audit.total=r.total;
+    APP.audit.users=r.users; APP.audit.actions=r.actions;
+    renderAuditTable(tableBox);
+    renderAuditPager(pagerBox);
+  }catch(e){
+    tableBox.innerHTML='<div class="card empty">ошибка: '+esc(e.message)+'</div>';
+  }
+}
+function auditDetails(it){
+  const keys=['target','cabinet','error','fields','login','olderThanDays','removed','kept'];
+  const parts=[];
+  for(const k of keys){ if(it[k]!=null) parts.push(k+': '+JSON.stringify(it[k])); }
+  return parts.join(' · ');
+}
+function resultBadge(it){
+  if(it.ok===true) return '<span class="badge on"><span class="dot"></span>OK'+(it.result!=null?' '+it.result:'')+'</span>';
+  if(it.ok===false) return '<span class="badge off"><span class="dot"></span>✗ '+esc(String(it.result))+'</span>';
+  return '<span class="muted">—</span>';
+}
+function renderAuditTable(box){
+  const items=APP.audit.items;
+  if(!items.length){ box.innerHTML='<div class="card empty">Записей нет</div>'; return; }
+  box.innerHTML='<div class="tbl-wrap"><table><thead><tr><th>Время</th><th>Пользователь</th><th>Действие</th><th>Результат</th><th>Детали</th><th>IP</th></tr></thead><tbody>'+
+    items.map(it=>{
+      const d=it.ts?new Date(it.ts):null;
+      const t=d?d.toLocaleString('ru-RU'):'—';
+      const det=auditDetails(it);
+      const payload = it.payload ? '<details style="margin-top:4px"><summary class="hint" style="cursor:pointer">payload</summary><pre class="mono" style="margin:4px 0 0;white-space:pre-wrap;word-break:break-all;font-size:.85em">'+esc(JSON.stringify(it.payload,null,2))+'</pre></details>' : '';
+      return `<tr>
+        <td><span class="mono num">${esc(t)}</span></td>
+        <td>${esc(it.user||'—')}</td>
+        <td><span class="badge role">${esc(it.action)}</span></td>
+        <td>${resultBadge(it)}</td>
+        <td><span class="json-detail">${det?esc(det):'<span class="muted">—</span>'}</span>${payload}</td>
+        <td><span class="mono">${esc(it.ip||'—')}</span></td>
+      </tr>`;
+    }).join('')+'</tbody></table></div>';
+}
+function renderAuditPager(box){
+  const total=APP.audit.total, ps=APP.audit.pageSize;
+  const pages=Math.max(1, Math.ceil(total/ps));
+  if(total<=ps){ box.innerHTML='<div class="hint" style="text-align:center">всего записей: '+total+'</div>'; return; }
+  const cur=APP.audit.page;
+  box.innerHTML='<div class="pager">'+
+    `<button class="btn ghost sm" ${cur<=0?'disabled':''} id="apPrev">‹ Назад</button>`+
+    `<span class="hint">стр. ${cur+1} из ${pages} · всего ${total}</span>`+
+    `<button class="btn ghost sm" ${cur>=pages-1?'disabled':''} id="apNext">Вперёд ›</button>`+
+    '</div>';
+  const prev=$('#apPrev'), next=$('#apNext');
+  if(prev) prev.onclick=()=>{ if(cur>0){ APP.audit.page--; loadAudit(); } };
+  if(next) next.onclick=()=>{ if(cur<pages-1){ APP.audit.page++; loadAudit(); } };
+}
+async function clearAudit(days){
+  if(!confirm('Удалить все записи журнала старше '+days+' дней? Это необратимо.')) return;
+  try{
+    const r=await apiAuditClear(days);
+    toast('Удалено '+r.removed+', осталось '+r.kept,'ok');
+    APP.audit.page=0; await loadAudit();
+  }catch(e){toast(e.message,'err');}
+}
+async function clearAuditAll(){
+  if(!confirm('Удалить ВСЕ записи журнала? Это необратимо.')) return;
+  try{
+    const r=await apiAuditClearAll();
+    toast('Журнал очищен: удалено '+r.removed,'ok');
+    APP.audit.page=0; await loadAudit();
+  }catch(e){toast(e.message,'err');}
+}
+
+/* =========================================================================
+   ВСПОМОГАТЕЛЬНОЕ
+   ========================================================================= */
+function empty(txt){return el('div','card empty',txt);}
+function btn(label,cls,fn){const b=el('button','btn '+(cls||''),label);b.onclick=fn;return b;}
+function openModal(title,html,cls){
+  $('#modalBox').className='box'+(cls?' '+cls:'');
+  $('#modalBox').innerHTML='<h3>'+esc(title)+'</h3>'+html;
+  $('#modal').classList.add('open');
+}
+function closeModal(){$('#modal').classList.remove('open');}
+$('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
+
+function csvBtn(rows,name){
+  const b=btn('⬇ CSV','ghost sm',()=>{
+    if(!rows.length){toast('Нет данных для экспорта','err');return;}
+    const cols=Object.keys(rows[0]);
+    const lines=[cols.join(';')].concat(rows.map(r=>cols.map(c=>csvCell(r[c])).join(';')));
+    const blob=new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'});
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    toast('Экспортировано '+rows.length+' строк','ok');
+  });
+  return b;
+}
+function csvCell(v){
+  if(v==null)return '';
+  const s=String(v).replace(/"/g,'""');
+  return /[;"\n]/.test(s)?'"'+s+'"':s;
+}
+
+/* =========================================================================
+   СТАРТ
+   ========================================================================= */
+init();
+</script>
+</body>
+</html>

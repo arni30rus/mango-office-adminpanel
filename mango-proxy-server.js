@@ -1,0 +1,564 @@
+/* =========================================================================
+ * mango-proxy-server.js — однофайловый прокси/бэкенд для mango-vpbx-manager.html
+ *
+ * Без внешних зависимостей: только встроенные модули Node (http, crypto, fs,
+ * path). Требуется Node.js 18+ (используется глобальный fetch).
+ *
+ * Что делает:
+ *   1. Отдаёт HTML-фронтенд на GET / (та же папка, что и этот скрипт).
+ *   2. Хранит пользователей приложения и кабинеты Mango в JSON-файле
+ *      (mango-proxy-data.json рядом со скриптом). Пароли хешируются (sha256
+ *      от случайной соли + пароль).
+ *   3. RBAC: admin / manager.
+ *        admin   — всё: кабинеты (вкл. api_key/salt/domain), пользователи,
+ *                  сотрудники, SIP, журнал.
+ *        manager — пулы кабинетов (только диапазоны), сотрудники, SIP.
+ *                  Не видит api_key/salt/domain-редактирование, журнал, пользователей.
+ *      Сессии — bearer-токены в памяти (TTL 8 ч).
+ *   4. Подписывает и проксирует запросы к Mango Office:
+ *        sign = sha256(vpbx_api_key + json + vpbx_api_secret)
+ *        тело: vpbx_api_key=<..>&sign=<..>&json=<..>  (form-urlencoded)
+ *      Поддерживаемые endpoint'ы Mango: config/users/request, roles,
+ *      incominglines, domains, sips, member/create|update|delete,
+ *      sip/create|update|delete.
+ *   5. Журнал аудита (audit.log, JSONL): входы, CRUD пользователей/кабинетов,
+ *      CRUD сотрудников/SIP, очистка журнала. Чтение/скачивание/очистка —
+ *      только admin.
+ *
+ * Запуск:
+ *   node mango-proxy-server.js            # порт 3000
+ *   PORT=8080 node mango-proxy-server.js  # свой порт
+ * Затем открыть http://localhost:3000/  (логин по умолчанию admin / admin)
+ * ========================================================================= */
+'use strict';
+
+const http = require('http');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = process.env.PORT || 3000;
+const HERE = __dirname;
+const HTML_FILE = path.join(HERE, 'mango-vpbx-manager.html');
+const DATA_FILE = path.join(HERE, 'mango-proxy-data.json');
+const AUDIT_FILE = path.join(HERE, 'audit.log');
+const SESSION_TTL = 8 * 60 * 60 * 1000; // 8 часов
+
+const MANGO_BASE = 'https://app.mango-office.ru/vpbx/';
+const EXT_FIELDS = [
+  'general.user_id', 'general.sips', 'groups', 'general.access_role_id',
+  'telephony.dial_alg', 'telephony.numbers.schedule', 'telephony.line_id',
+  'telephony.trunk_number_id', 'general.mobile', 'general.login',
+  'general.use_status', 'general.use_cc_numbers',
+];
+
+const ROLES = {
+  admin:   { label: 'Администратор', canManageCabinets: true,  canManageUsers: true,  canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: true  },
+  manager: { label: 'Менеджер',      canManageCabinets: false, canManageUsers: false, canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: false },
+};
+
+/* ----------------------------- хранилище ----------------------------- */
+function loadData() {
+  try {
+    const raw = fs.readFileSync(DATA_FILE, 'utf8');
+    const d = JSON.parse(raw);
+    if (!d.users) d.users = [];
+    if (!d.cabinets) d.cabinets = [];
+    return d;
+  } catch (e) {
+    const seed = { users: [makeUser('admin', 'Администратор', 'admin', 'admin')], cabinets: [] };
+    saveData(seed);
+    return seed;
+  }
+}
+function saveData(d) {
+  // атомарная запись: temp + rename
+  const tmp = DATA_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(d, null, 2), 'utf8');
+  fs.renameSync(tmp, DATA_FILE);
+}
+function makeUser(user, name, role, pass) {
+  const salt = crypto.randomBytes(8).toString('hex');
+  return {
+    id: 'u_' + crypto.randomBytes(6).toString('hex'),
+    user: String(user).trim(),
+    name: name || user,
+    role,
+    salt,
+    passHash: hashPass(salt, pass),
+  };
+}
+function hashPass(salt, pass) {
+  return crypto.createHash('sha256').update(salt + ':' + pass, 'utf8').digest('hex');
+}
+function checkPass(u, pass) { return u && u.passHash === hashPass(u.salt, pass); }
+function publicUser(u) { return { id: u.id, user: u.user, name: u.name, role: u.role }; }
+
+/* кабинеты: наружу отдаём без секретов (api_key/salt маскируются);
+ * domain — не секрет, нужен фронту для автозаполнения SIP. */
+function publicCabinet(c) {
+  return {
+    id: c.id,
+    name: c.name,
+    vpbx_id: c.vpbx_id || '',
+    api_key: maskKey(c.api_key),
+    api_salt: maskKey(c.api_salt),
+    domain: c.domain || '',
+    pools: Array.isArray(c.pools)
+      ? c.pools.map(p => ({ name: p.name || '', start: Number(p.start), end: Number(p.end) }))
+          .filter(p => isFinite(p.start) && isFinite(p.end) && p.end >= p.start)
+      : (c.pool ? [{ name: 'Пул 1', start: Number(c.pool.start), end: Number(c.pool.end) }] : []),
+  };
+}
+function maskKey(k) {
+  if (!k) return '';
+  const s = String(k);
+  if (s.length <= 6) return '••••';
+  return s.slice(0, 3) + '••••' + s.slice(-3);
+}
+function normPools(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr.map(p => ({ name: String(p.name || '').trim(), start: Number(p.start), end: Number(p.end) }))
+    .filter(p => isFinite(p.start) && isFinite(p.end) && p.end >= p.start);
+}
+
+/* ----------------------------- сессии ----------------------------- */
+const sessions = new Map(); // token -> { user, role, name, expires }
+function newSession(u) {
+  const token = crypto.randomBytes(24).toString('hex');
+  sessions.set(token, { user: u.user, role: u.role, name: u.name, expires: Date.now() + SESSION_TTL });
+  return token;
+}
+function getSession(token) {
+  if (!token) return null;
+  const s = sessions.get(token);
+  if (!s) return null;
+  if (Date.now() > s.expires) { sessions.delete(token); return null; }
+  return s;
+}
+function dropSession(token) { sessions.delete(token); }
+
+/* ----------------------------- утилиты HTTP ----------------------------- */
+function send(res, code, obj, headers) {
+  const body = typeof obj === 'string' || Buffer.isBuffer(obj) ? obj : JSON.stringify(obj);
+  const h = { 'Content-Type': 'application/json; charset=utf-8' };
+  if (headers) Object.assign(h, headers);
+  res.writeHead(code, h);
+  res.end(body);
+}
+function sendText(res, code, txt, headers) {
+  const h = { 'Content-Type': 'text/plain; charset=utf-8' };
+  if (headers) Object.assign(h, headers);
+  res.writeHead(code, h);
+  res.end(txt);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw) return resolve({});
+      try { resolve(JSON.parse(raw)); } catch (e) { reject(new Error('Некорректный JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+function getBearer(req) {
+  const a = req.headers['authorization'] || '';
+  const m = a.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1] : null;
+}
+function authReq(req) { return getSession(getBearer(req)); }
+function can(s, perm) { return s && ROLES[s.role] && ROLES[s.role][perm]; }
+function clientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) return String(xff).split(',')[0].trim();
+  return (req.socket && req.socket.remoteAddress) || '';
+}
+
+/* ----------------------------- журнал аудита ----------------------------- */
+/* JSONL: одна строка = один JSON. core-поля (ts/action/ip/user/role) не
+ * перезаписываются extra. */
+function logAudit(s, action, extra, req) {
+  try {
+    const rec = { ts: new Date().toISOString(), action, ip: clientIp(req) };
+    if (s) { rec.user = s.user; rec.role = s.role; }
+    if (extra && typeof extra === 'object') {
+      for (const k in extra) { if (!(k in rec)) rec[k] = extra[k]; }
+    }
+    fs.appendFileSync(AUDIT_FILE, JSON.stringify(rec) + '\n', 'utf8');
+  } catch (e) { console.error('audit write fail:', e && e.message); }
+}
+function readAuditAll() {
+  let raw;
+  try { raw = fs.readFileSync(AUDIT_FILE, 'utf8'); } catch (e) { return []; }
+  const out = [];
+  for (const line of raw.split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    try { out.push(JSON.parse(t)); } catch (e) { /* пропускаем битые строки */ }
+  }
+  return out;
+}
+function filterAudit(rows, f) {
+  const fromMs = f.from ? new Date(f.from + 'T00:00:00.000Z').getTime() : null;
+  const toMs = f.to ? new Date(f.to + 'T23:59:59.999Z').getTime() : null;
+  return rows.filter(r => {
+    if (!r || !r.ts) return false;
+    if (f.user && r.user !== f.user) return false;
+    if (f.action && r.action !== f.action) return false;
+    const t = new Date(r.ts).getTime();
+    if (fromMs && t < fromMs) return false;
+    if (toMs && t > toMs) return false;
+    return true;
+  });
+}
+function writeAudit(rows) {
+  const tmp = AUDIT_FILE + '.tmp';
+  fs.writeFileSync(tmp, rows.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+  fs.renameSync(tmp, AUDIT_FILE);
+}
+function distinctAuditValues(rows, key) {
+  const s = new Set();
+  rows.forEach(r => { if (r && r[key] != null && r[key] !== '') s.add(String(r[key])); });
+  return [...s].sort();
+}
+
+/* ----------------------------- Mango API ----------------------------- */
+function mangoSign(apiKey, jsonStr, apiSalt) {
+  return crypto.createHash('sha256').update(apiKey + jsonStr + apiSalt, 'utf8').digest('hex');
+}
+async function mangoCall(cabinet, endpoint, jsonObj) {
+  const json = JSON.stringify(jsonObj || {});
+  const sign = mangoSign(cabinet.api_key, json, cabinet.api_salt);
+  const form = new URLSearchParams();
+  form.append('vpbx_api_key', cabinet.api_key);
+  form.append('sign', sign);
+  form.append('json', json);
+  const res = await fetch(MANGO_BASE + endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error('Mango HTTP ' + res.status + ': ' + text.slice(0, 300));
+  let data;
+  try { data = JSON.parse(text); }
+  catch (e) { throw new Error('Mango: некорректный JSON в ответе: ' + text.slice(0, 200)); }
+  return data;
+}
+// маскируем пароли в payload перед записью в журнал аудита
+function maskPayload(p){
+  if(!p || typeof p!=='object') return p;
+  const c={...p};
+  if('password' in c) c.password='***';
+  if('sip_password' in c) c.sip_password='***';
+  return c;
+}
+async function mangoRequestUsers(cabinet) {
+  const data = await mangoCall(cabinet, 'config/users/request', { ext_fields: EXT_FIELDS });
+  if (Array.isArray(data)) return { users: data };
+  if (data && Array.isArray(data.users)) return { users: data.users };
+  if (data && data.result === 'error') throw new Error('Mango error: ' + JSON.stringify(data));
+  return { users: [] };
+}
+
+/* read-only Mango endpoint'ы: имя -> [mango_path, json_body] */
+const MANGO_READ = {
+  roles:   ['roles', {}],
+  lines:   ['incominglines', {}],
+  domains: ['domains', {}],
+  sips:    ['sips', {}],
+};
+/* mutating Mango endpoint'ы (сотрудники / SIP) */
+const MANGO_WRITE = [
+  'member/create', 'member/update', 'member/delete',
+  'sip/create', 'sip/update', 'sip/delete',
+];
+
+/* ----------------------------- маршруты API ----------------------------- */
+async function apiRoute(req, res, parsed) {
+  const p = parsed.pathname;
+  const method = req.method;
+  const q = parsed.searchParams;
+
+  if (p === '/api/bootstrap' && method === 'GET') return send(res, 200, { ok: true, mode: 'live', version: '2.0' });
+
+  // login
+  if (p === '/api/login' && method === 'POST') {
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const data = loadData();
+    const u = data.users.find(x => x.user === String(body.user || '').trim());
+    if (!u || !checkPass(u, body.pass || '')) {
+      logAudit(null, 'login.fail', { login: String(body.user || '').trim() }, req);
+      return sendText(res, 401, 'Неверный логин или пароль');
+    }
+    const token = newSession(u);
+    logAudit({ user: u.user, role: u.role }, 'login', {}, req);
+    return send(res, 200, { token, ...publicUser(u) });
+  }
+
+  // logout
+  if (p === '/api/logout' && method === 'POST') {
+    const s = authReq(req);
+    if (s) logAudit(s, 'logout', {}, req);
+    dropSession(getBearer(req));
+    return send(res, 200, { ok: true });
+  }
+
+  // me
+  if (p === '/api/me' && method === 'GET') {
+    const s = authReq(req);
+    if (!s) return sendText(res, 401, 'Не авторизован');
+    return send(res, 200, { user: s.user, role: s.role, name: s.name });
+  }
+
+  // users (CRUD — admin)
+  if (p === '/api/users' && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageUsers')) return sendText(res, 403, 'Нет прав');
+    const data = loadData();
+    return send(res, 200, data.users.map(publicUser));
+  }
+  if (p === '/api/users' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageUsers')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const data = loadData();
+    if (!body.user || !body.role || !ROLES[body.role]) return sendText(res, 400, 'Укажите user и корректную role');
+    if (body.id) {
+      const i = data.users.findIndex(x => x.id === body.id);
+      if (i < 0) return sendText(res, 404, 'Не найден');
+      data.users[i] = { ...data.users[i], user: String(body.user).trim(), name: body.name || body.user, role: body.role };
+      if (body.pass) data.users[i].passHash = hashPass(data.users[i].salt, body.pass);
+      saveData(data);
+      logAudit(s, 'user.update', { target: data.users[i].user }, req);
+      return send(res, 200, publicUser(data.users[i]));
+    }
+    if (!body.pass) return sendText(res, 400, 'Укажите пароль');
+    if (data.users.some(x => x.user === String(body.user).trim())) return sendText(res, 400, 'Логин занят');
+    const u = makeUser(body.user, body.name, body.role, body.pass);
+    data.users.push(u); saveData(data);
+    logAudit(s, 'user.create', { target: u.user }, req);
+    return send(res, 200, publicUser(u));
+  }
+  const userDel = p.match(/^\/api\/users\/(.+)$/);
+  if (userDel && method === 'DELETE') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageUsers')) return sendText(res, 403, 'Нет прав');
+    const data = loadData();
+    const i = data.users.findIndex(x => x.id === userDel[1]);
+    if (i < 0) return sendText(res, 404, 'Не найден');
+    if (data.users[i].user === s.user) return sendText(res, 400, 'Нельзя удалить себя');
+    const removed = data.users[i].user;
+    data.users.splice(i, 1); saveData(data);
+    logAudit(s, 'user.delete', { target: removed }, req);
+    return send(res, 200, { ok: true });
+  }
+
+  // cabinets (GET — любой авторизованный; запись — admin full / manager только pools)
+  if (p === '/api/cabinets' && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    const data = loadData();
+    return send(res, 200, data.cabinets.map(publicCabinet));
+  }
+  if (p === '/api/cabinets' && method === 'POST') {
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    const data = loadData();
+    if (body.id) {
+      // редактирование существующего
+      if (!can(s, 'canManagePools')) return sendText(res, 403, 'Нет прав');
+      const i = data.cabinets.findIndex(c => c.id === body.id);
+      if (i < 0) return sendText(res, 404, 'Кабинет не найден');
+      const cur = data.cabinets[i];
+      const isAdmin = can(s, 'canManageCabinets');
+      if (isAdmin) {
+        cur.name = String(body.name || cur.name).trim();
+        cur.vpbx_id = String(body.vpbx_id || '').trim();
+        cur.domain = String(body.domain || '').trim();
+        cur.api_key = /••••/.test(body.api_key || '') ? cur.api_key : String(body.api_key || '').trim();
+        cur.api_salt = /••••/.test(body.api_salt || '') ? cur.api_salt : String(body.api_salt || '').trim();
+        cur.pools = normPools(body.pools);
+      } else {
+        // менеджер: только пулы
+        cur.pools = normPools(body.pools);
+      }
+      saveData(data);
+      logAudit(s, isAdmin ? 'cabinet.update' : 'cabinet.pools.update', { cabinet: cur.name, fields: isAdmin ? ['name','vpbx_id','domain','api_key','api_salt','pools'] : ['pools'] }, req);
+      return send(res, 200, publicCabinet(cur));
+    }
+    // создание — только admin
+    if (!can(s, 'canManageCabinets')) return sendText(res, 403, 'Нет прав на создание кабинета');
+    if (!body.name || !body.api_key || !body.api_salt) return sendText(res, 400, 'Укажите name, api_key, api_salt');
+    const cab = {
+      id: 'c_' + crypto.randomBytes(6).toString('hex'),
+      name: String(body.name).trim(),
+      vpbx_id: String(body.vpbx_id || '').trim(),
+      domain: String(body.domain || '').trim(),
+      api_key: String(body.api_key).trim(),
+      api_salt: String(body.api_salt).trim(),
+      pools: normPools(body.pools),
+    };
+    data.cabinets.push(cab); saveData(data);
+    logAudit(s, 'cabinet.create', { cabinet: cab.name }, req);
+    return send(res, 200, publicCabinet(cab));
+  }
+  const cabDel = p.match(/^\/api\/cabinets\/(.+)$/);
+  if (cabDel && method === 'DELETE') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageCabinets')) return sendText(res, 403, 'Нет прав');
+    const data = loadData();
+    const i = data.cabinets.findIndex(c => c.id === cabDel[1]);
+    if (i < 0) return sendText(res, 404, 'Кабинет не найден');
+    const removed = data.cabinets[i].name;
+    data.cabinets.splice(i, 1); saveData(data);
+    logAudit(s, 'cabinet.delete', { cabinet: removed }, req);
+    return send(res, 200, { ok: true });
+  }
+
+  // mango proxy: GET /api/mango/<name>?cabinet=ID  (read-only)
+  const mangoRead = p.match(/^\/api\/mango\/(users|roles|lines|domains|sips)$/);
+  if (mangoRead && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    const cabId = q.get('cabinet');
+    if (!cabId) return sendText(res, 400, 'Не указан cabinet');
+    const data = loadData();
+    const cab = data.cabinets.find(c => c.id === cabId);
+    if (!cab) return sendText(res, 404, 'Кабинет не найден');
+    const name = mangoRead[1];
+    try {
+      if (name === 'users') {
+        const result = await mangoRequestUsers(cab);
+        return send(res, 200, result);
+      }
+      const [ep, jsonBody] = MANGO_READ[name];
+      const result = await mangoCall(cab, ep, jsonBody);
+      return send(res, 200, result);
+    } catch (e) {
+      return sendText(res, 502, e.message);
+    }
+  }
+
+  // mango proxy: POST /api/mango/call  (member/sip create|update|delete)
+  if (p === '/api/mango/call' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const { cabinet: cabId, op, payload } = body || {};
+    if (!cabId) return sendText(res, 400, 'Не указан cabinet');
+    if (!MANGO_WRITE.includes(op)) return sendText(res, 400, 'Недопустимая операция: ' + op);
+    const data = loadData();
+    const cab = data.cabinets.find(c => c.id === cabId);
+    if (!cab) return sendText(res, 404, 'Кабинет не найден');
+    try {
+      const result = await mangoCall(cab, op, payload || {});
+      const target = (payload && (payload.user_id || payload.sip_id)) || (payload && payload.login) || null;
+      const code = (result && result.result != null) ? Number(result.result) : null;
+      const ok = !(code != null && code !== 1000);
+      // логируем каждый write-запрос: payload (без паролей) + код результата + признак успеха
+      logAudit(s, op, { cabinet: cab.name, target, payload: maskPayload(payload), result: code, ok }, req);
+      return send(res, 200, result);
+    } catch (e) {
+      // HTTP/сетевая ошибка обращения к Mango — тоже логируем как ошибку
+      const target = (payload && (payload.user_id || payload.sip_id)) || (payload && payload.login) || null;
+      logAudit(s, op, { cabinet: cab.name, target, payload: maskPayload(payload), result: 'http_error', ok: false, error: String(e && e.message || e).slice(0, 300) }, req);
+      return sendText(res, 502, e.message);
+    }
+  }
+
+  // аудит: чтение (admin)
+  if (p === '/api/audit' && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canViewAudit')) return sendText(res, 403, 'Нет прав');
+    const limit = Math.min(parseInt(q.get('limit')) || 100, 500);
+    const offset = Math.max(parseInt(q.get('offset')) || 0, 0);
+    const errsOnly = q.get('errors') === '1';
+    const all = readAuditAll();
+    let rows = filterAudit(all, { user: q.get('user') || '', action: q.get('action') || '', from: q.get('from') || '', to: q.get('to') || '' });
+    if (errsOnly) rows = rows.filter(r => r.ok === false);
+    const users = distinctAuditValues(all, 'user');
+    const actions = distinctAuditValues(all, 'action');
+    const sorted = rows.slice().reverse(); // newest first
+    const items = sorted.slice(offset, offset + limit);
+    return send(res, 200, { items, total: rows.length, offset, limit, users, actions, errorsOnly: errsOnly });
+  }
+
+  // аудит: скачивание всего (admin)
+  if (p === '/api/audit/download' && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canViewAudit')) return sendText(res, 403, 'Нет прав');
+    const rows = filterAudit(readAuditAll(), { user: q.get('user') || '', action: q.get('action') || '', from: q.get('from') || '', to: q.get('to') || '' });
+    const body = rows.slice().reverse().map(r => JSON.stringify(r)).join('\n') + '\n';
+    return sendText(res, 200, body, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="audit-' + new Date().toISOString().slice(0, 10) + '.jsonl"',
+    });
+  }
+
+  // аудит: очистка старше N дней (admin)
+  if (p === '/api/audit/clear' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canViewAudit')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    if (body && body.all === true) {
+      const all = readAuditAll();
+      writeAudit([]);
+      logAudit(s, 'audit.clear.all', { removed: all.length }, req);
+      return send(res, 200, { ok: true, removed: all.length, kept: 0 });
+    }
+    const days = parseInt(body && body.olderThan);
+    if (![30, 90, 180, 365].includes(days)) return sendText(res, 400, 'Укажите olderThan: 30|90|180|365');
+    const cutoff = Date.now() - days * 86400000;
+    const all = readAuditAll();
+    const keep = all.filter(r => { const t = new Date(r.ts).getTime(); return !isFinite(t) || t >= cutoff; });
+    writeAudit(keep);
+    logAudit(s, 'audit.clear', { olderThanDays: days, removed: all.length - keep.length, kept: keep.length }, req);
+    return send(res, 200, { ok: true, removed: all.length - keep.length, kept: keep.length });
+  }
+
+  return sendText(res, 404, 'Не найдено: ' + method + ' ' + p);
+}
+
+/* ----------------------------- отдача статики ----------------------------- */
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+function serveStatic(req, res, parsed) {
+  let pathname = decodeURIComponent(parsed.pathname);
+  if (pathname === '/' || pathname === '') pathname = '/mango-vpbx-manager.html';
+  const safe = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '');
+  const fp = path.join(HERE, safe);
+  if (!fp.startsWith(HERE)) return sendText(res, 403, 'Запрещено');
+  fs.readFile(fp, (err, buf) => {
+    if (err) return sendText(res, 404, 'Не найдено');
+    const ext = path.extname(fp).toLowerCase();
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+    res.end(buf);
+  });
+}
+
+/* ----------------------------- сервер ----------------------------- */
+const server = http.createServer(async (req, res) => {
+  const parsed = new URL(req.url, 'http://localhost');
+  try {
+    if (parsed.pathname.startsWith('/api/')) {
+      await apiRoute(req, res, parsed);
+    } else {
+      serveStatic(req, res, parsed);
+    }
+  } catch (e) {
+    sendText(res, 500, 'Внутренняя ошибка: ' + (e && e.message || e));
+  }
+});
+
+server.listen(PORT, () => {
+  const data = loadData();
+  console.log('========================================================');
+  console.log(' Манго ВАТС — прокси-сервер запущен');
+  console.log('   Открыть:        http://localhost:' + PORT + '/');
+  console.log('   Логин по умолч.: admin / admin  (смените пароль!)');
+  console.log('   Данные:         ' + DATA_FILE);
+  console.log('   Журнал:         ' + AUDIT_FILE);
+  console.log('   Кабинетов:      ' + data.cabinets.length + '  ·  Пользователей: ' + data.users.length);
+  console.log('========================================================');
+});
