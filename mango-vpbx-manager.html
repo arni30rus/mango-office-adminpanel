@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Манго Офис ВАТС — учёт номеров</title>
+<title>Admin Panel Mango Office</title>
 <script>try{var _t=JSON.parse(localStorage.getItem('mango_theme'));if(_t!=='light'&&_t!=='dark')_t='light';}catch(e){_t='light';}document.documentElement.setAttribute('data-theme',_t);</script>
 <style>
   :root{
@@ -60,6 +60,10 @@
   .btn.ghost:hover{background:var(--panel2)}
   .btn.danger{background:var(--off)}
   .btn.sm{padding:6px 11px;font-size:.82rem}
+  .chk-list{display:flex;flex-direction:column;gap:2px}
+  .chk{display:flex;align-items:center;gap:8px;padding:4px 6px;cursor:pointer;font-size:.9rem;border-radius:6px}
+  .chk:hover{background:var(--panel2)}
+  .chk input{margin:0}
 
   /* ---------- Layout ---------- */
   .app{display:flex;min-height:100vh}
@@ -77,6 +81,7 @@
   .sidebar .foot{padding:12px 16px;border-top:1px solid var(--border);font-size:.8rem;color:var(--muted)}
   .sidebar .foot .who{color:var(--text);font-weight:600}
   .sidebar .foot .role{font-size:.74rem}
+  .sidebar .foot .ver{font-size:.72rem;color:var(--muted);margin-top:6px;opacity:.85}
   .main{flex:1;margin-left:var(--sidebar-w);min-width:0;display:flex;flex-direction:column}
   .topbar{position:sticky;top:0;z-index:20;background:var(--topbar-bg);backdrop-filter:blur(8px);
     border-bottom:1px solid var(--border);padding:12px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -174,6 +179,9 @@
 
   .pill{display:inline-block;background:var(--panel2);border:1px solid var(--border);border-radius:999px;padding:3px 10px;font-size:.78rem;color:var(--muted)}
   .hint{color:var(--muted);font-size:.82rem}
+  .help-text{line-height:1.65;font-size:.92rem;color:var(--text);max-width:78ch;white-space:normal;word-wrap:break-word}
+  .help-text h4{margin:14px 0 4px;font-size:.95rem}
+  .modal .box.help-editor{max-width:860px}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
   .between{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
   .mb0{margin-bottom:0}
@@ -208,8 +216,8 @@
 <!-- =================== LOGIN =================== -->
 <div id="loginView" class="login-wrap" style="display:none">
   <form class="login-card" id="loginForm">
-    <h1>Манго ВАТС</h1>
-    <p class="sub">Учёт номеров нескольких личных кабинетов</p>
+    <h1>Admin Panel</h1>
+    <p class="sub">Администрирование ЛК Манго Офис</p>
     <div class="field">
       <label>Логин</label>
       <input id="lgUser" autocomplete="username">
@@ -226,11 +234,12 @@
 <div id="appView" class="app" style="display:none">
   <div class="scrim" id="scrim" onclick="toggleSidebar(false)"></div>
   <aside class="sidebar" id="sidebar">
-    <div class="logo">Манго ВАТС<small>учёт номеров</small></div>
+    <div class="logo">Admin Panel<small>Манго Офис</small></div>
     <nav class="nav" id="nav"></nav>
     <div class="foot">
       <div class="who" id="whoName">—</div>
       <div class="role"><span id="whoRole"></span> · <a href="#" onclick="logout();return false">выйти</a></div>
+      <div class="ver" id="appVer"></div>
     </div>
   </aside>
 
@@ -270,6 +279,9 @@
    пишет журнал аудита (JSONL), отдаёт этот HTML.
    ========================================================================= */
 
+// Версия приложения. Меняйте только здесь — отображается в подвале сайдбара.
+const APP_VERSION = '1.0.1';
+
 const APP = {
   session: null,         // {user, role}
   cabinets: [],          // [{id,name,vpbx_id,api_key,api_salt,domain,pools}]
@@ -283,12 +295,14 @@ const APP = {
   audit: { items:[], total:0, page:0, pageSize:50, loading:false,
            users:[], actions:[],
            filters:{ user:'', action:'', from:'', to:'', errors:false } },
+  help: { text:'', loaded:false }, // раздел «Справка»
   auto: { on:false, sec:60, timer:null, nextAt:0, tickTimer:null },
 };
 
 const ROLES = {
-  admin:   { label:'Администратор', canManageCabinets:true,  canManageUsers:true,  canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:true  },
-  manager: { label:'Менеджер',      canManageCabinets:false, canManageUsers:false, canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:false },
+  admin:   { label:'Администратор', canManageCabinets:true,  canManageUsers:true,  canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:true,  canManageHelp:true  },
+  manager: { label:'Модератор',     canManageCabinets:false, canManageUsers:false, canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:false, canManageHelp:false },
+  viewer:  { label:'Гость (read-only)', canManageCabinets:false, canManageUsers:false, canManagePools:false, canManageEmployees:false, canRefresh:true, canViewAudit:false, canManageHelp:false },
 };
 
 /* ----------------------------- утилиты ----------------------------- */
@@ -430,7 +444,8 @@ async function apiMangoCall(cabinetId, op, payload){
   // Mango возвращает {result: 1000} на успех; любой другой код — ошибка (не даём ложного «обновлено»)
   if(data && data.result!=null && Number(data.result)!==1000){
     const code=Number(data.result);
-    const map={3100:'неверные параметры команды',3300:'объект не существует',5302:'запрещено создание/удаление сотрудника-робота'};
+    const map={3100:'неверные параметры команды',3300:'объект не существует',5302:'запрещено создание/удаление сотрудника-робота',
+      5201:'опция «API конструктор» не активирована',5202:'задействован в схеме переадресации',5203:'задействован в переадресации по номеру клиента',5204:'задействован в виджете обратных звонков'};
     const msg = map[code] || (code>=5000?'ошибка сервера':'неверные параметры');
     throw new Error(op+': '+msg+' (result '+code+')');
   }
@@ -455,6 +470,16 @@ async function apiAuditClear(olderThan){
 }
 async function apiAuditClearAll(){
   const r = await fetch('/api/audit/clear',{method:'POST',headers:authHeaders(),body:JSON.stringify({all:true})});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiGetHelp(){
+  const r = await fetch('/api/help',{headers:authHeaders()});
+  if(!r.ok) throw new Error('Не удалось загрузить справку');
+  return await r.json();
+}
+async function apiSaveHelp(text){
+  const r = await fetch('/api/help',{method:'POST',headers:authHeaders(),body:JSON.stringify({help:text})});
   if(!r.ok) throw new Error(await r.text());
   return await r.json();
 }
@@ -536,6 +561,7 @@ function toggleTheme(){
 }
 async function init(){
   applyTheme(LS.get('theme','light'));
+  const vEl=$('#appVer'); if(vEl) vEl.textContent='version '+APP_VERSION;
   bindAutoCtrl();
   let sess = LS.get('session', null);
   if(sess){
@@ -591,12 +617,17 @@ async function startSession(sess){
    НАВИГАЦИЯ
    ========================================================================= */
 const VIEWS = [
-  {id:'dashboard', label:'Дашборд',      ic:'⌂'},
-  {id:'directory', label:'Справочник',   ic:'☰'},
-  {id:'pools',     label:'Пулы номеров', ic:'▦'},
-  {id:'cabinets',  label:'Кабинеты',     ic:'🗂'},
-  {id:'users',     label:'Пользователи', ic:'🛡'},
-  {id:'audit',     label:'Журнал',       ic:'📋'},
+  {id:'dashboard', label:'Дашборд',         ic:'⌂'},
+  {id:'directory', label:'Сотрудники',      ic:'☰'},
+  {id:'groups',    label:'Группы',          ic:'👥'},
+  {id:'numbers',   label:'Номера ВАТС',     ic:'☎'},
+  {id:'schemes',   label:'Схемы',           ic:'🔀'},
+  {id:'forward',   label:'Переадресации',   ic:'↪'},
+  {id:'pools',     label:'Пулы номеров',    ic:'▦'},
+  {id:'cabinets',  label:'Кабинеты',        ic:'🗂'},
+  {id:'users',     label:'Пользователи',    ic:'🛡'},
+  {id:'audit',     label:'Журнал',          ic:'📋'},
+  {id:'help',      label:'Справка',         ic:'ℹ'},
 ];
 function viewVisible(v){
   if(v.id==='cabinets' && !(roleCan('canManagePools')||roleCan('canManageCabinets'))) return false;
@@ -634,10 +665,15 @@ function renderView(){
   switch(APP.view){
     case 'dashboard': renderDashboard(c); break;
     case 'directory': renderDirectory(c); break;
-    case 'pools':     renderPools(c); break;
-    case 'cabinets':  renderCabinets(c); break;
-    case 'users':     renderUsers(c); break;
-    case 'audit':     renderAudit(c); break;
+    case 'groups':    renderGroups(c);    break;
+    case 'numbers':   renderNumbers(c);   break;
+    case 'schemes':   renderSchemes(c);   break;
+    case 'forward':   renderForward(c);   break;
+    case 'pools':     renderPools(c);     break;
+    case 'cabinets':  renderCabinets(c);  break;
+    case 'users':     renderUsers(c);     break;
+    case 'audit':     renderAudit(c);     break;
+    case 'help':      renderHelp(c);      break;
   }
 }
 
@@ -962,6 +998,15 @@ async function employeeModal(emp){
        <div class="field" style="flex:1"><label>${L('Должность',false)}</label><input id="ePosition" value="${esc(emp?emp.position:'')}"></div>
      </div>
      <div class="field"><label>${L('Отдел',false)}</label><input id="eDept" value="${esc(emp?emp.department:'')}"></div>
+     <div class="sub-h">Вход в личный кабинет <span class="muted" style="font-weight:400">(необязательно)</span></div>
+     <div class="row">
+       <div class="field" style="flex:2"><label>Логин ЛК</label><div class="row" style="gap:8px;align-items:center">
+         <input id="eLkLogin" style="flex:1" value="${esc(emp?emp.login||'':'')}" placeholder="400327021/user666">
+         <button class="btn ghost sm" type="button" id="eLkGen">Сформировать</button></div></div>
+       <div class="field" style="flex:2"><label>Пароль ЛК ${isEdit?'(пусто — не менять)':''}</label><div class="row" style="gap:8px;align-items:center">
+         <input id="eLkPass" type="text" style="flex:1" value="" placeholder="${isEdit?'оставьте пустым, чтобы не менять':'можно сгенерировать'}">
+         <button class="btn ghost sm" type="button" id="eLkGenPass">🎲</button></div></div>
+     </div>
      <div class="sub-h">SIP-учётка ${isEdit?'(привязана к сотруднику)':''}</div>
      <div class="row">
        <div class="field" style="flex:2"><label>${L('SIP-логин',!isEdit)}</label><input id="eSipLogin" value="${esc(emp?sipLabel(emp).split('@')[0]:'')}" placeholder="sipLogin"></div>
@@ -975,6 +1020,17 @@ async function employeeModal(emp){
      <div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="eSave">Сохранить</button></div>`
   ,'wide');
   $('#eGenPass').onclick=()=>{ $('#eSipPass').value=genPassword(); };
+  $('#eLkGenPass').onclick=()=>{ $('#eLkPass').value=genPassword(); };
+  // ЛК-логин формируется из цифр домена кабинета + «/user» + внутреннего номера (пример: vpbx400327021.mangosip.ru → 400327021/user666)
+  $('#eLkGen').onclick=()=>{
+    const dv=$('#eDomainWrap').querySelector('select,input');
+    const domain=dv?dv.value.trim():'';
+    const digits=(domain.match(/\d+/)||[])[0]||'';
+    const ext=$('#eExt').value.trim();
+    if(!digits){ toast('Не выбран домен кабинета','err'); return; }
+    if(!ext){ toast('Укажите внутренний номер сотрудника','err'); return; }
+    $('#eLkLogin').value=digits+'/user'+ext;
+  };
 
   // загрузка ролей/линий/доменов для выбранного кабинета + авто-домен из карточки кабинета
   async function loadDeps(cabId){
@@ -1053,6 +1109,8 @@ async function employeeModal(emp){
     const sipPass=$('#eSipPass').value;
     const email=$('#eEmail').value.trim(), mobile=$('#eMobile').value.trim(),
           position=$('#ePosition').value.trim(), department=$('#eDept').value.trim();
+    const lkLogin=$('#eLkLogin').value.trim();
+    const lkPass=$('#eLkPass').value;
     // валидация: при создании — все поля; при редактировании — структурные (ФИО/доб./роль/исходящий)
     const missing=[];
     if(!name)missing.push('ФИО');
@@ -1067,6 +1125,10 @@ async function employeeModal(emp){
       if(!sipPass)missing.push('пароль SIP');
     }
     if(missing.length){ toast('Заполните обязательные поля: '+missing.join(', '),'err'); return; }
+    // ЛК-вход (login+password): по doc member/create|update передаются вместе либо ни одно.
+    // На редактировании пустой пароль при неизменном логине = «не менять пароль».
+    if(lkPass && !lkLogin){ toast('ЛК-вход: укажите логин к паролю','err'); return; }
+    if(lkLogin && !lkPass && !(isEdit && emp && emp.login && lkLogin===emp.login)){ toast('ЛК-вход: при смене логина укажите пароль','err'); return; }
     // Проверка дубликата по уже загруженным сотрудникам. Mango возвращает 3100 при создании
     // с уже занятым extension или mobile — это самая частая причина «непонятной» ошибки 3100
     // (по doc extension/mobile не обязаны быть уникальными, но платформа их всё равно проверяет).
@@ -1096,6 +1158,7 @@ async function employeeModal(emp){
       if(position!==(emp.position||'')) member.position=position;
       if(department!==(emp.department||'')) member.department=department;
       if(line_id && line_id!==String(emp.lineId||'')) member.line_id=line_id;
+      if(lkLogin && lkPass){ member.login=lkLogin; member.password=lkPass; }
     } else {
       member={ name, extension, access_role_id, use_status:useStatus, use_cc_numbers:useCcNumbers };
       if(email) member.email=email;
@@ -1103,6 +1166,7 @@ async function employeeModal(emp){
       if(position) member.position=position;
       if(department) member.department=department;
       if(line_id) member.line_id=line_id;
+      if(lkLogin && lkPass){ member.login=lkLogin; member.password=lkPass; }
     }
     let userId = emp ? String(emp.userId) : null;
     // 1) member/create|update — критично: при ошибке данные сотрудника НЕ сохранены
@@ -1211,6 +1275,449 @@ async function deleteEmployee(emp){
   }
 }
 
+/* =========================================================================
+   ТЕЛЕФОНИЯ: Группы · Номера ВАТС · Схемы · Переадресации
+   Разделы per-кабинет. Данные кешируются по кабинету (APP.tgCache) — поиск
+   фильтрует кеш без рефетча, поэтому «Загрузка…» не мигает при вводе.
+   CRUD-запросы — через apiMangoCall, логируются прокси; после мутации кеш инвалидируется.
+   Поиск — единый с разделом Сотрудники: .search (🔍 + ✕), debounce 350мс + Enter.
+   ========================================================================= */
+APP.tgPage   = APP.tgPage   || {groups:1, numbers:1, schemes:1, forward:1};
+APP.tgQ      = APP.tgQ      || {groups:'', numbers:'', schemes:'', forward:''};
+APP.tgStatus = APP.tgStatus || {forward:'all'};
+APP.tgSize   = APP.tgSize   || 20;
+APP.tgSeq    = APP.tgSeq    || {groups:0, numbers:0, schemes:0, forward:0};
+APP.tgCache  = APP.tgCache  || {groups:{}, numbers:{}, schemes:{}, forward:{}};
+function tgInvalidate(key, cabId){ if(APP.tgCache[key]) delete APP.tgCache[key][cabId]; }
+
+function tgCab(){ return APP.tgCab || (APP.cabinets[0] && APP.cabinets[0].id) || null; }
+function tgCabSel(onChange){
+  const s=el('select','sel');
+  APP.cabinets.forEach(c=>{ const o=el('option'); o.value=c.id; o.textContent=c.name; if(tgCab()===c.id)o.selected=true; s.appendChild(o); });
+  s.onchange=()=>{ APP.tgCab=s.value; onChange&&onChange(); };
+  return s;
+}
+function tgHead(c,title,hint){
+  const h=el('div','between');
+  h.innerHTML='<div><h3 style="margin:0">'+esc(title)+'</h3><p class="hint mb0">'+esc(hint)+'</p></div>';
+  c.appendChild(h); c.appendChild(el('div',null,'<div style="height:12px"></div>'));
+}
+function tgLoadingEl(parent,txt){ const d=el('div','card',esc(txt||'Загрузка…')); parent.appendChild(d); return d; }
+const DIAL_GROUP=[['0','Последовательный'],['1','Паралл. по приоритету'],['2','Паралл. всем свободным'],['3','Случайный'],['5','Равномерный (свободному)']];
+const DIAL_USERS=[['1','Все контакты'],['2','Основные номера'],['3','Только SIP'],['4','По очереди'],['5','Как в карточке']];
+function optList(arr,sel){ return arr.map(o=>'<option value="'+o[0]+'"'+(String(sel)===String(o[0])?' selected':'')+'>'+esc(o[1])+'</option>').join(''); }
+// поле поиска — идентично разделу Сотрудники (.toolbar .search: 🔍 слева, ✕ справа, max-width 340px)
+function tgSearchBox(placeholder, qKey, onSearch){
+  const w=el('div','search');
+  w.innerHTML='<span class="ic">🔍</span>';
+  const i=el('input'); i.placeholder=placeholder; i.value=APP.tgQ[qKey]||'';
+  const clr=el('button','search-clear'); clr.type='button'; clr.innerHTML='✕'; clr.title='Очистить';
+  clr.style.display=APP.tgQ[qKey]?'':'none';
+  let t=null;
+  const apply=()=>{clearTimeout(t);APP.tgQ[qKey]=i.value.trim();APP.tgPage[qKey]=1;clr.style.display=i.value.trim()?'':'none';onSearch();};
+  i.oninput=()=>{clearTimeout(t);t=setTimeout(apply,350);};
+  i.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); apply(); } });
+  clr.onclick=()=>{i.value='';apply();i.focus();};
+  w.appendChild(i); w.appendChild(clr);
+  return w;
+}
+// пагинатор как в Сотрудниках: размер страницы + номера; возвращает {pager, slice}
+function tgPager(total, key, onChange){
+  const ps=APP.tgSize;
+  const pages=Math.max(1, Math.ceil(total/ps));
+  if(APP.tgPage[key]>pages) APP.tgPage[key]=pages;
+  if(APP.tgPage[key]<1) APP.tgPage[key]=1;
+  const p=APP.tgPage[key], start=(p-1)*ps;
+  const pager=el('div','pager between');
+  pager.appendChild(el('div',null,'<span class="muted">Показано '+(total?start+1:0)+'–'+Math.min(start+ps,total)+' из '+total+'</span>'));
+  const size=el('select','sel');
+  [20,50,100].forEach(n=>{const o=el('option');o.value=n;o.textContent=n+' / стр';if(ps===n)o.selected=true;size.appendChild(o);});
+  size.onchange=()=>{APP.tgSize=Number(size.value);APP.tgPage[key]=1;onChange();};
+  pager.appendChild(size);
+  const nav=el('div','seg');
+  const addBtn=(label,dis,active,fn)=>{const b=el('button');b.textContent=label;if(dis)b.disabled=true;if(active)b.classList.add('active');b.onclick=fn;nav.appendChild(b);};
+  addBtn('‹',p<=1,false,()=>{APP.tgPage[key]=p-1;onChange();});
+  let from=Math.max(1,p-3), to=Math.min(pages,from+6);
+  if(to-from<6)from=Math.max(1,to-6);
+  if(from>1){addBtn('1',false,p===1,()=>{APP.tgPage[key]=1;onChange();});if(from>2)nav.appendChild(el('span',null,'…'));}
+  for(let i=from;i<=to;i++)addBtn(String(i),false,p===i,()=>{APP.tgPage[key]=i;onChange();});
+  if(to<pages){if(to<pages-1)nav.appendChild(el('span',null,'…'));addBtn(String(pages),false,p===pages,()=>{APP.tgPage[key]=pages;onChange();});}
+  addBtn('›',p>=pages,false,()=>{APP.tgPage[key]=p+1;onChange();});
+  pager.appendChild(nav);
+  return { pager, slice:(arr)=>arr.slice(start,start+ps) };
+}
+// общая «шапка» итогов перед таблицей
+function tgTotals(html){ const d=el('div'); d.style.marginBottom='8px'; d.innerHTML=html; return d; }
+// кнопка «↻ Обновить»: сбрасывает кеш раздела для текущего кабинета и перечитывает из Манго.
+// Нужна, т.к. API Манго имеет задержку чтения после записи: сразу после изменений в ЛК Манго
+// (или сделанных кем-то ещё) локальный кеш может быть устаревшим — кнопка принудительно перечитывает.
+function tgRefreshBtn(key, renderFn){
+  const b=btn('↻','ghost sm',()=>{ tgInvalidate(key, tgCab()); APP.tgPage[key]=1; renderFn(); });
+  b.title='Обновить (сбросить кеш и перечитать из Манго)';
+  return b;
+}
+
+/* ---------- Группы ---------- */
+function renderGroups(c){
+  tgHead(c,'Группы сотрудников','Группы обзвона ВАТС: состав, алгоритм распределения и дозвона до сотрудника.');
+  const tools=el('div','toolbar');
+  tools.appendChild(tgSearchBox('Поиск: название, добавочный… (Enter — искать)', 'groups', renderGroupsList));
+  tools.appendChild(tgCabSel(()=>{APP.tgPage.groups=1;tgInvalidate('groups',tgCab());renderGroupsList();}));
+  tools.appendChild(tgRefreshBtn('groups', renderGroupsList));
+  c.appendChild(tools);
+  if(roleCan('canManageEmployees')){ c.appendChild(btn('＋ Создать группу','ghost sm',()=>groupModal())); c.appendChild(el('div',null,'<div style="height:10px"></div>')); }
+  const res=el('div'); res.id='grpRes'; c.appendChild(res);
+  renderGroupsList();
+}
+async function renderGroupsList(){
+  const res=document.getElementById('grpRes'); if(!res)return;
+  const cabId=tgCab();
+  if(!cabId){ res.innerHTML=''; res.appendChild(empty('Нет кабинета')); return; }
+  if(APP.tgCache.groups[cabId]){ _renderGroups(APP.tgCache.groups[cabId]); return; }
+  const myId=++APP.tgSeq.groups;
+  res.innerHTML=''; const ld=tgLoadingEl(res,'Загрузка групп…');
+  try{
+    const r=await apiMangoGet('groups',cabId);
+    if(myId!==APP.tgSeq.groups) return;
+    APP.tgCache.groups[cabId]=Array.isArray(r.groups)?r.groups:[];
+  }catch(e){ if(myId!==APP.tgSeq.groups) return; ld.remove(); res.appendChild(empty('Ошибка загрузки: '+e.message)); return; }
+  if(myId!==APP.tgSeq.groups) return;
+  _renderGroups(APP.tgCache.groups[cabId]);
+}
+function _renderGroups(all){
+  const res=document.getElementById('grpRes'); if(!res)return;
+  res.innerHTML='';
+  const q=APP.tgQ.groups;
+  let groups=all;
+  if(q) groups=all.filter(g=>((g.name||'')+' '+(g.extension||'')).toLowerCase().includes(q.toLowerCase()));
+  const total=groups.length;
+  res.appendChild(tgTotals('<b>Всего групп: '+total+'</b>'+(q?' <span class="muted">(отфильтровано из '+all.length+')</span>':'')));
+  if(!total){ res.appendChild(empty(q?'Ничего не найдено':'Групп нет. Создайте первой кнопкой выше.')); return; }
+  const {pager,slice}=tgPager(total,'groups',renderGroupsList);
+  const list=slice(groups);
+  const canM=roleCan('canManageEmployees');
+  const t=el('div','tbl-wrap');
+  t.innerHTML='<table><thead><tr><th>Название</th><th>Доб.</th><th>Распределение</th><th>Дозвон</th><th>Операторов</th><th>Описание</th>'+(canM?'<th></th>':'')+'</tr></thead><tbody>'+
+    list.map(g=>{
+      const ops=Array.isArray(g.operators)?g.operators:[];
+      const dg=(DIAL_GROUP.find(o=>String(o[0])===String(g.dial_alg_group))||['','—'])[1];
+      const du=(DIAL_USERS.find(o=>String(o[0])===String(g.dial_alg_users))||['','—'])[1];
+      const act=canM?'<button class="btn ghost sm" data-gedit="'+esc(g.id)+'">✎</button> <button class="btn danger sm" data-gdel="'+esc(g.id)+'">🗑</button>':'';
+      return '<tr><td><b>'+esc(g.name||'')+'</b></td><td><span class="ext">'+esc(g.extension||'—')+'</span></td><td>'+esc(dg)+'</td><td>'+esc(du)+'</td><td>'+ops.length+'</td><td class="muted">'+esc(g.description||'')+'</td>'+(canM?'<td>'+act+'</td>':'')+'</tr>';
+    }).join('')+'</tbody></table>';
+  res.appendChild(t); res.appendChild(pager);
+  if(canM){
+    t.querySelectorAll('[data-gedit]').forEach(b=>b.onclick=()=>{ const g=groups.find(x=>String(x.id)===b.dataset.gedit); if(g)groupModal(g); });
+    t.querySelectorAll('[data-gdel]').forEach(b=>b.onclick=()=>{ const g=groups.find(x=>String(x.id)===b.dataset.gdel); if(g)groupDelete(g); });
+  }
+}
+function groupModal(g){
+  const isEdit=!!g;
+  const emps=APP.employees.filter(e=>e.cabinetId===tgCab() && !e.isFree);
+  const selOps=isEdit&&Array.isArray(g.operators)?g.operators.map(o=>String(o.id)):[];
+  const opsHtml=emps.length?emps.map(e=>'<label class="chk"><input type="checkbox" value="'+esc(e.userId)+'"'+(selOps.indexOf(String(e.userId))>=0?' checked':'')+'"> '+esc(e.name)+' <span class="muted">('+esc(e.extension||'—')+')</span></label>').join(''):('<div class="muted">Нет сотрудников в кабинете.</div>');
+  const body='<div class="field"><label>Название *</label><input id="gName" value="'+esc(isEdit?g.name:'')+'"></div>'+
+    '<div class="row"><div class="field" style="flex:1"><label>Короткий номер</label><input id="gExt" value="'+esc(isEdit?(g.extension||''):'')+'" inputmode="numeric"></div>'+
+    '<div class="field" style="flex:1"><label>Алгоритм распределения</label><select id="gAlg">'+optList(DIAL_GROUP,isEdit?g.dial_alg_group:'5')+'</select></div>'+
+    '<div class="field" style="flex:1"><label>Дозвон до сотрудника</label><select id="gAlgU">'+optList(DIAL_USERS,isEdit?g.dial_alg_users:'5')+'</select></div></div>'+
+    '<div class="field"><label>Описание</label><input id="gDesc" value="'+esc(isEdit?(g.description||''):'')+'"></div>'+
+    '<div class="field"><label>Операторы группы</label><div class="chk-list" style="max-height:180px;overflow:auto;border:1px solid var(--bd);border-radius:8px;padding:8px">'+opsHtml+'</div></div>'+
+    '<div class="row" style="margin-top:14px"><button class="btn" id="gSave">Сохранить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+  openModal((isEdit?'Редактирование группы':'Новая группа'),body);
+  $('#gSave').onclick=async()=>{
+    const name=$('#gName').value.trim();
+    if(!name){ toast('Укажите название группы','err'); return; }
+    const checked=[...document.querySelectorAll('#modalBox .chk-list input:checked')].map(cb=>({id:cb.value}));
+    const group={ name, dial_alg_group:Number($('#gAlg').value), dial_alg_users:Number($('#gAlgU').value) };
+    const ext=$('#gExt').value.trim(); if(ext)group.extension=ext;
+    const desc=$('#gDesc').value.trim(); if(desc)group.description=desc;
+    if(checked.length)group.operators=checked;
+    try{
+      if(isEdit){ await apiMangoCall(tgCab(),'group/update',{group_id:String(g.id), group}); toast('Группа обновлена','ok'); }
+      else { const r=await apiMangoCall(tgCab(),'group/create',group); toast('Группа создана'+(r.group_id?' (id '+r.group_id+')':''),'ok'); }
+      closeModal(); tgInvalidate('groups',tgCab()); renderGroupsList();
+    }catch(e){ toast((isEdit?'Не удалось обновить':'Не удалось создать')+': '+e.message,'err'); }
+  };
+}
+async function groupDelete(g){
+  if(!confirm('Удалить группу «'+g.name+'»?'))return;
+  try{
+    await apiMangoCall(tgCab(),'group/delete',{group_id:String(g.id)}); toast('Группа удалена','ok');
+    // Оптимистичное удаление из кеша: API Манго имеет задержку чтения после записи (до нескольких минут),
+    // поэтому чистый рефетч сразу после delete вернёт ещё не обновлённый список — запись «зависнет».
+    // Удаляем её из кеша напрямую и перерисовываем по кешу (без рефетча).
+    const cabId=tgCab(), cached=APP.tgCache.groups[cabId];
+    if(cached){ APP.tgCache.groups[cabId]=cached.filter(x=>String(x.id)!==String(g.id)); _renderGroups(APP.tgCache.groups[cabId]); }
+    else renderGroupsList();
+  }
+  catch(e){ toast('Удалить группу не удалось: '+e.message,'err'); }
+}
+
+/* ---------- Номера ВАТС ---------- */
+function renderNumbers(c){
+  tgHead(c,'Номера ВАТС','Входящие номера кабинета и привязанные к ним схемы распределения.');
+  const tools=el('div','toolbar');
+  tools.appendChild(tgSearchBox('Поиск: номер, описание, комментарий, схема… (Enter — искать)', 'numbers', renderNumbersList));
+  tools.appendChild(tgCabSel(()=>{APP.tgPage.numbers=1;tgInvalidate('numbers',tgCab());renderNumbersList();}));
+  tools.appendChild(tgRefreshBtn('numbers', renderNumbersList));
+  c.appendChild(tools);
+  const res=el('div'); res.id='numRes'; c.appendChild(res);
+  renderNumbersList();
+}
+async function renderNumbersList(){
+  const res=document.getElementById('numRes'); if(!res)return;
+  const cabId=tgCab();
+  if(!cabId){ res.innerHTML=''; res.appendChild(empty('Нет кабинета')); return; }
+  if(APP.tgCache.numbers[cabId]){ _renderNumbers(APP.tgCache.numbers[cabId]); return; }
+  const myId=++APP.tgSeq.numbers;
+  res.innerHTML=''; const ld=tgLoadingEl(res,'Загрузка номеров…');
+  try{
+    const r=await apiMangoGet('lines',cabId);
+    if(myId!==APP.tgSeq.numbers) return;
+    APP.tgCache.numbers[cabId]=Array.isArray(r.lines)?r.lines:[];
+  }catch(e){ if(myId!==APP.tgSeq.numbers) return; ld.remove(); res.appendChild(empty('Ошибка загрузки: '+e.message)); return; }
+  if(myId!==APP.tgSeq.numbers) return;
+  _renderNumbers(APP.tgCache.numbers[cabId]);
+}
+function _renderNumbers(all){
+  const res=document.getElementById('numRes'); if(!res)return;
+  res.innerHTML='';
+  const q=APP.tgQ.numbers;
+  let lines=all;
+  if(q) lines=all.filter(l=>((l.number||'')+' '+(l.name||'')+' '+(l.comment||'')+' '+(l.schema_name||'')+' '+(l.schema_id||'')).toLowerCase().includes(q.toLowerCase()));
+  const total=lines.length;
+  res.appendChild(tgTotals('<b>Всего номеров: '+total+'</b>'+(q?' <span class="muted">(отфильтровано из '+all.length+')</span>':'')));
+  if(!total){ res.appendChild(empty(q?'Ничего не найдено':'Номера не найдены.')); return; }
+  const {pager,slice}=tgPager(total,'numbers',renderNumbersList);
+  const list=slice(lines);
+  const canM=roleCan('canManageEmployees');
+  const regionMap={'sip':'SIP (пассивная)','sip-uac':'SIP (активная)','toll-free':'7800'};
+  const t=el('div','tbl-wrap');
+  t.innerHTML='<table><thead><tr><th>Номер</th><th>line_id</th><th>Тип</th><th>Описание</th><th>Комментарий</th><th>Схема</th>'+(canM?'<th></th>':'')+'</tr></thead><tbody>'+
+    list.map(l=>{
+      const reg=regionMap[l.region]||l.region||'—';
+      const act=canM?'<button class="btn ghost sm" data-nset="'+esc(l.line_id)+'">🔀 схема</button>':'';
+      return '<tr><td><b>'+esc(l.number||'')+'</b></td><td class="muted">'+esc(l.line_id)+'</td><td>'+esc(reg)+'</td><td>'+esc(l.name||'')+'</td><td class="muted">'+esc(l.comment||'')+'</td><td>'+(l.schema_name?esc(l.schema_name)+' <span class="muted">('+esc(l.schema_id)+')</span>':'<span class="muted">—</span>')+'</td>'+(canM?'<td>'+act+'</td>':'')+'</tr>';
+    }).join('')+'</tbody></table>';
+  res.appendChild(t); res.appendChild(pager);
+  if(canM) t.querySelectorAll('[data-nset]').forEach(b=>b.onclick=()=>{ const l=lines.find(x=>String(x.line_id)===b.dataset.nset); if(l)schemaAssignModal(l); });
+}
+async function schemaAssignModal(line){
+  openModal('Назначить схему','<div class="card">Загрузка схем…</div>');
+  try{
+    const r=await apiMangoGet('schemas',tgCab());
+    const data=Array.isArray(r.data)?r.data:[];
+    if(!data.length){ $('#modalBox').innerHTML='<h3>Назначить схему</h3><div class="card">Схем в кабинете нет.</div>'; return; }
+    const opts=data.map(s=>'<option value="'+esc(s.schema_id)+'"'+(String(line.schema_id)===String(s.schema_id)?' selected':'')+'>'+esc(s.name||'')+' ('+esc(s.schema_id)+')</option>').join('');
+    const body='<div class="field"><label>Номер</label><div><b>'+esc(line.number)+'</b> <span class="muted">line_id '+esc(line.line_id)+'</span></div></div>'+
+      '<div class="field"><label>Схема распределения *</label><select id="saSch">'+opts+'</select></div>'+
+      '<div class="row" style="margin-top:14px"><button class="btn" id="saSave">Назначить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+    openModal('Назначить схему на номер',body);
+    $('#saSave').onclick=async()=>{
+      const schema_id=$('#saSch').value;
+      try{ await apiMangoCall(tgCab(),'schema/set',{schema_id:String(schema_id), line_id:String(line.line_id)}); toast('Схема назначена','ok'); closeModal(); tgInvalidate('numbers',tgCab()); tgInvalidate('schemes',tgCab()); renderNumbersList(); }
+      catch(e){ toast('Не удалось назначить схему: '+e.message,'err'); }
+    };
+  }catch(e){ $('#modalBox').innerHTML='<h3>Назначить схему</h3><div class="card empty">Ошибка: '+esc(e.message)+'</div>'; }
+}
+
+/* ---------- Схемы переадресаций ---------- */
+function renderSchemes(c){
+  tgHead(c,'Схемы переадресаций','Создание схем — в ЛК; в Admin Panel просмотр текущего списка схем и назначение на номер.');
+  const tools=el('div','toolbar');
+  tools.appendChild(tgSearchBox('Поиск: название… (Enter — искать)', 'schemes', renderSchemesList));
+  tools.appendChild(tgCabSel(()=>{APP.tgPage.schemes=1;tgInvalidate('schemes',tgCab());renderSchemesList();}));
+  tools.appendChild(tgRefreshBtn('schemes', renderSchemesList));
+  c.appendChild(tools);
+  const res=el('div'); res.id='schRes'; c.appendChild(res);
+  renderSchemesList();
+}
+async function renderSchemesList(){
+  const res=document.getElementById('schRes'); if(!res)return;
+  const cabId=tgCab();
+  if(!cabId){ res.innerHTML=''; res.appendChild(empty('Нет кабинета')); return; }
+  if(APP.tgCache.schemes[cabId]){ _renderSchemes(APP.tgCache.schemes[cabId]); return; }
+  const myId=++APP.tgSeq.schemes;
+  res.innerHTML=''; const ld=tgLoadingEl(res,'Загрузка схем…');
+  try{
+    const r=await apiMangoGet('schemas',cabId);
+    if(myId!==APP.tgSeq.schemes) return;
+    APP.tgCache.schemes[cabId]=Array.isArray(r.data)?r.data:[];
+  }catch(e){ if(myId!==APP.tgSeq.schemes) return; ld.remove(); res.appendChild(empty('Ошибка загрузки: '+e.message)); return; }
+  if(myId!==APP.tgSeq.schemes) return;
+  _renderSchemes(APP.tgCache.schemes[cabId]);
+}
+function _renderSchemes(all){
+  const res=document.getElementById('schRes'); if(!res)return;
+  res.innerHTML='';
+  const q=APP.tgQ.schemes;
+  let data=all;
+  if(q) data=all.filter(s=>((s.name||'')+' '+(s.description||'')).toLowerCase().includes(q.toLowerCase()));
+  const total=data.length;
+  res.appendChild(tgTotals('<b>Всего схем: '+total+'</b>'+(q?' <span class="muted">(отфильтровано из '+all.length+')</span>':'')));
+  if(!total){ res.appendChild(empty(q?'Ничего не найдено':'Схемы не найдены.')); return; }
+  const {pager,slice}=tgPager(total,'schemes',renderSchemesList);
+  const list=slice(data);
+  const canM=roleCan('canManageEmployees');
+  const t=el('div','tbl-wrap');
+  t.innerHTML='<table><thead><tr><th>Название</th><th>schema_id</th><th>Описание</th><th>Привязанные линии</th>'+(canM?'<th></th>':'')+'</tr></thead><tbody>'+
+    list.map(s=>{
+      const ln=Array.isArray(s.incominglines)?s.incominglines:[];
+      const act=canM?'<button class="btn ghost sm" data-sset="'+esc(s.schema_id)+'">☎ на номер</button>':'';
+      return '<tr><td><b>'+esc(s.name||'')+'</b></td><td class="muted">'+esc(s.schema_id)+'</td><td class="muted">'+esc(s.description||'')+'</td><td>'+ln.length+(ln.length?' <span class="muted">('+ln.map(String).join(', ')+')</span>':'')+'</td>'+(canM?'<td>'+act+'</td>':'')+'</tr>';
+    }).join('')+'</tbody></table>';
+  res.appendChild(t); res.appendChild(pager);
+  if(canM) t.querySelectorAll('[data-sset]').forEach(b=>b.onclick=()=>{ const s=data.find(x=>String(x.schema_id)===b.dataset.sset); if(s)schemaApplyModal(s); });
+}
+async function schemaApplyModal(sch){
+  openModal('Назначить схему на номер','<div class="card">Загрузка номеров…</div>');
+  try{
+    const r=await apiMangoGet('lines',tgCab());
+    const lines=Array.isArray(r.lines)?r.lines:[];
+    if(!lines.length){ $('#modalBox').innerHTML='<h3>Назначить схему</h3><div class="card">Номера не найдены.</div>'; return; }
+    const opts=lines.map(l=>'<option value="'+esc(l.line_id)+'">'+esc(l.number||'')+' (line_id '+esc(l.line_id)+')</option>').join('');
+    const body='<div class="field"><label>Схема</label><div><b>'+esc(sch.name||'')+'</b> <span class="muted">('+esc(sch.schema_id)+')</span></div></div>'+
+      '<div class="field"><label>Входящий номер *</label><select id="sbLine">'+opts+'</select></div>'+
+      '<div class="row" style="margin-top:14px"><button class="btn" id="sbSave">Назначить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+    openModal('Назначить схему «'+(sch.name||'')+'»',body);
+    $('#sbSave').onclick=async()=>{
+      const line_id=$('#sbLine').value;
+      try{ await apiMangoCall(tgCab(),'schema/set',{schema_id:String(sch.schema_id), line_id:String(line_id)}); toast('Схема назначена на номер','ok'); closeModal(); tgInvalidate('numbers',tgCab()); tgInvalidate('schemes',tgCab()); renderSchemesList(); }
+      catch(e){ toast('Не удалось назначить схему: '+e.message,'err'); }
+    };
+  }catch(e){ $('#modalBox').innerHTML='<h3>Назначить схему</h3><div class="card empty">Ошибка: '+esc(e.message)+'</div>'; }
+}
+
+/* ---------- Переадресации (правила переадресации по номеру клиента) ---------- */
+function fwdTargetStr(n){
+  if(n.forward_type==='group'&&n.forward_to_group)return 'группа '+String(n.forward_to_group.forward_group_id||'');
+  if(n.forward_type==='user'&&n.forward_to_user)return 'сотр. '+String(n.forward_to_user.forward_user_id||'');
+  if(n.forward_type==='ext_forward'&&n.forward_to_ext)return String(n.forward_to_ext.forward_number||'')+(n.forward_to_ext.forward_wait_sec?(' · '+n.forward_to_ext.forward_wait_sec+'с'):'');
+  return '';
+}
+function renderForward(c){
+  tgHead(c,'Переадресации','Безусловная переадресация по номеру клиента: на группу, сотрудника или внешний номер.');
+  const tools=el('div','toolbar');
+  tools.appendChild(tgSearchBox('Поиск: номер клиента… (Enter — искать)', 'forward', renderForwardList));
+  const stSel=el('select','sel');
+  stSel.innerHTML=[['all','Любой статус'],['on','Активно'],['off','Выключено']].map(o=>'<option value="'+o[0]+'"'+(APP.tgStatus.forward===o[0]?' selected':'')+'>'+o[1]+'</option>').join('');
+  stSel.onchange=()=>{APP.tgStatus.forward=stSel.value;APP.tgPage.forward=1;renderForwardList();};
+  tools.appendChild(stSel);
+  tools.appendChild(tgCabSel(()=>{APP.tgPage.forward=1;tgInvalidate('forward',tgCab());renderForwardList();}));
+  tools.appendChild(tgRefreshBtn('forward', renderForwardList));
+  c.appendChild(tools);
+  if(roleCan('canManageEmployees')){ c.appendChild(btn('＋ Создать правило','ghost sm',()=>forwardModal())); c.appendChild(el('div',null,'<div style="height:10px"></div>')); }
+  const res=el('div'); res.id='fwdRes'; c.appendChild(res);
+  renderForwardList();
+}
+async function renderForwardList(){
+  const res=document.getElementById('fwdRes'); if(!res)return;
+  const cabId=tgCab();
+  if(!cabId){ res.innerHTML=''; res.appendChild(empty('Нет кабинета')); return; }
+  if(APP.tgCache.forward[cabId]){ _renderForward(APP.tgCache.forward[cabId]); return; }
+  const myId=++APP.tgSeq.forward;
+  res.innerHTML=''; const ld=tgLoadingEl(res,'Загрузка правил…');
+  try{
+    const r=await apiMangoGet('forwarding',cabId);
+    if(myId!==APP.tgSeq.forward) return;
+    APP.tgCache.forward[cabId]=Array.isArray(r.numbers)?r.numbers:[];
+  }catch(e){ if(myId!==APP.tgSeq.forward) return; ld.remove(); res.appendChild(empty('Ошибка загрузки: '+e.message)); return; }
+  if(myId!==APP.tgSeq.forward) return;
+  _renderForward(APP.tgCache.forward[cabId]);
+}
+function _renderForward(all){
+  const res=document.getElementById('fwdRes'); if(!res)return;
+  res.innerHTML='';
+  const st=APP.tgStatus.forward;
+  let nums=all;
+  if(st==='on') nums=all.filter(n=>String(n.status)==='1');
+  else if(st==='off') nums=all.filter(n=>String(n.status)!=='1');
+  const q=APP.tgQ.forward;
+  if(q) nums=nums.filter(n=>((n.client_phone_number||'')+' '+(n.comment||'')+' '+fwdTargetStr(n)).toLowerCase().includes(q.toLowerCase()));
+  const total=nums.length;
+  const active=nums.filter(n=>String(n.status)==='1').length;
+  const filtered = q || st!=='all';
+  res.appendChild(tgTotals('<b>Правил: '+total+'</b>, <b>активных: '+active+'</b>'+(filtered?' <span class="muted">(отфильтровано из '+all.length+')</span>':'')));
+  if(!total){ res.appendChild(empty(q?'Ничего не найдено':'Правил переадресации нет.')); return; }
+  const {pager,slice}=tgPager(total,'forward',renderForwardList);
+  const list=slice(nums);
+  const canM=roleCan('canManageEmployees');
+  const ftype={'group':'на группу','user':'на сотрудника','ext_forward':'на внешний'};
+  const t=el('div','tbl-wrap');
+  t.innerHTML='<table><thead><tr><th>Клиент</th><th>Тип</th><th>Переадресация</th><th>Статус</th><th>Комментарий</th>'+(canM?'<th></th>':'')+'</tr></thead><tbody>'+
+    list.map(n=>{
+      const stBadge=String(n.status)==='1'?'<span class="badge on"><span class="dot"></span>активно</span>':'<span class="badge off"><span class="dot"></span>выключено</span>';
+      const ct=String(n.client_phone_type)==='1'?'SIP':'тел.';
+      const act=canM?'<button class="btn ghost sm" data-fedit="'+esc(n.forward_id)+'">✎</button> <button class="btn danger sm" data-fdel="'+esc(n.forward_id)+'">🗑</button>':'';
+      return '<tr><td><b>'+esc(n.client_phone_number||'')+'</b></td><td>'+ct+'</td><td>'+ftype[n.forward_type]+' → '+esc(fwdTargetStr(n)||'—')+'</td><td>'+stBadge+'</td><td class="muted">'+esc(n.comment||'')+'</td>'+(canM?'<td>'+act+'</td>':'')+'</tr>';
+    }).join('')+'</tbody></table>';
+  res.appendChild(t); res.appendChild(pager);
+  if(canM){
+    t.querySelectorAll('[data-fedit]').forEach(b=>b.onclick=()=>{ const n=nums.find(x=>String(x.forward_id)===b.dataset.fedit); if(n)forwardModal(n); });
+    t.querySelectorAll('[data-fdel]').forEach(b=>b.onclick=()=>{ const n=nums.find(x=>String(x.forward_id)===b.dataset.fdel); if(n)forwardDelete(n); });
+  }
+}
+async function forwardModal(n){
+  const isEdit=!!n;
+  let groups=[];
+  try{ const gr=await apiMangoGet('groups',tgCab()); groups=Array.isArray(gr.groups)?gr.groups:[]; }catch(e){}
+  const emps=APP.employees.filter(e=>e.cabinetId===tgCab() && !e.isFree);
+  const FT=[['group','на группу'],['user','на сотрудника'],['ext_forward','на внешний номер']];
+  const cur=n?n.forward_type:'ext_forward';
+  const ext=n&&n.forward_to_ext?n.forward_to_ext:{};
+  const grpOpts=groups.length?groups.map(g=>'<option value="'+esc(g.id)+'"'+(n&&n.forward_to_group&&String(n.forward_to_group.forward_group_id)===String(g.id)?' selected':'')+'>'+esc(g.name||'')+' ('+esc(g.extension||'—')+')</option>').join(''):('<option value="">— нет групп —</option>');
+  const usrOpts=emps.length?emps.map(e=>'<option value="'+esc(e.userId)+'"'+(n&&n.forward_to_user&&String(n.forward_to_user.forward_user_id)===String(e.userId)?' selected':'')+'>'+esc(e.name)+' ('+esc(e.extension||'—')+')</option>').join(''):('<option value="">— нет сотрудников —</option>');
+  const body='<div class="row"><div class="field" style="flex:2"><label>Номер клиента *</label><input id="fClient" value="'+esc(n?n.client_phone_number:'')+'"></div>'+
+    '<div class="field" style="flex:1"><label>Тип номера клиента</label><select id="fCType">'+optList([['0','Телефон'],['1','SIP']],n?n.client_phone_type:'0')+'</select></div></div>'+
+    '<div class="row"><div class="field" style="flex:1"><label>Тип переадресации</label><select id="fFT" onchange="fwdToggle()">'+optList(FT,cur)+'</select></div>'+
+    '<div class="field" style="flex:1"><label>Статус</label><select id="fStatus">'+optList([['1','активно'],['0','выключено']],n?n.status:'1')+'</select></div></div>'+
+    '<div id="fwdGroup" class="field"><label>Группа</label><select id="fGroup">'+grpOpts+'</select></div>'+
+    '<div id="fwdUser" class="field"><label>Сотрудник</label><select id="fUser">'+usrOpts+'</select></div>'+
+    '<div id="fwdExt"><div class="row"><div class="field" style="flex:1"><label>Тип внешнего номера</label><select id="fEType">'+optList([['0','Телефон'],['1','SIP']],ext.forward_number_type!=null?ext.forward_number_type:'0')+'</select></div>'+
+    '<div class="field" style="flex:2"><label>Внешний номер *</label><input id="fENum" value="'+esc(ext.forward_number||'')+'"></div>'+
+    '<div class="field" style="flex:1"><label>Ожидание, сек</label><input id="fWait" value="'+esc(ext.forward_wait_sec!=null?ext.forward_wait_sec:'30')+'" inputmode="numeric"></div></div></div>'+
+    '<div class="field"><label>Комментарий</label><input id="fComment" value="'+esc(n?n.comment||'':'')+'"></div>'+
+    '<div class="row" style="margin-top:14px"><button class="btn" id="fSave">Сохранить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+  openModal((isEdit?'Редактирование правила':'Новое правило переадресации'),body);
+  fwdToggle();
+  $('#fSave').onclick=async()=>{
+    const client_phone_number=$('#fClient').value.trim();
+    if(!client_phone_number){ toast('Укажите номер клиента','err'); return; }
+    const ft=$('#fFT').value;
+    const payload={ client_phone_number, client_phone_type:Number($('#fCType').value), status:Number($('#fStatus').value), forward_type:ft };
+    const comment=$('#fComment').value.trim(); if(comment)payload.comment=comment;
+    if(ft==='group'){ const gid=$('#fGroup').value; if(!gid){ toast('Выберите группу','err'); return; } payload.forward_to_group={forward_group_id:gid}; }
+    else if(ft==='user'){ const uid=$('#fUser').value; if(!uid){ toast('Выберите сотрудника','err'); return; } payload.forward_to_user={forward_user_id:uid, forward_contact_id:''}; }
+    else { const num=$('#fENum').value.trim(); if(!num){ toast('Укажите внешний номер','err'); return; } payload.forward_to_ext={forward_number_type:Number($('#fEType').value), forward_number:num, forward_wait_sec:Number($('#fWait').value||30)}; }
+    try{
+      if(isEdit){ payload.forward_id=String(n.forward_id); await apiMangoCall(tgCab(),'forwarding/number/change',payload); toast('Правило обновлено','ok'); }
+      else { await apiMangoCall(tgCab(),'forwarding/number/add',payload); toast('Правило создано','ok'); }
+      closeModal(); tgInvalidate('forward',tgCab()); renderForwardList();
+    }catch(e){ toast((isEdit?'Не удалось обновить':'Не удалось создать')+': '+e.message,'err'); }
+  };
+}
+function fwdToggle(){
+  const ft=document.getElementById('fFT'); if(!ft)return;
+  const v=ft.value;
+  const g=document.getElementById('fwdGroup'), u=document.getElementById('fwdUser'), e=document.getElementById('fwdExt');
+  if(g)g.style.display=(v==='group')?'':'none';
+  if(u)u.style.display=(v==='user')?'':'none';
+  if(e)e.style.display=(v==='ext_forward')?'':'none';
+}
+async function forwardDelete(n){
+  if(!confirm('Удалить правило переадресации для «'+n.client_phone_number+'»?'))return;
+  try{
+    await apiMangoCall(tgCab(),'forwarding/number/remove',{forward_id:String(n.forward_id)}); toast('Правило удалено','ok');
+    // Оптимистичное удаление из кеша: API Манго имеет задержку чтения после записи (до ~5 мин),
+    // поэтому чистый рефетч сразу после remove вернёт ещё не обновлённый список — запись «зависнет».
+    // Удаляем её из кеша напрямую и перерисовываем по кешу (без рефетча).
+    const cabId=tgCab(), cached=APP.tgCache.forward[cabId];
+    if(cached){ APP.tgCache.forward[cabId]=cached.filter(x=>String(x.forward_id)!==String(n.forward_id)); _renderForward(APP.tgCache.forward[cabId]); }
+    else renderForwardList();
+  }
+  catch(e){ toast('Удалить правило не удалось: '+e.message,'err'); }
+}
+
 /* ---------- Пулы номеров (с раскрытием скрытых) ---------- */
 function renderPools(c){
   const rows=[]; let totalTaken=0, totalFree=0;
@@ -1222,7 +1729,7 @@ function renderPools(c){
     });
   });
   const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Пулы номеров</h3><p class="hint mb0">Занятость диапазонов по кабинетам и пулам. Свободные добавочные — клик копирует номер. Если номеров больше 80 — кнопка «показать все» раскрывает остальные, повторный клик («скрыть») — сворачивает.</p></div>';
+  head.innerHTML='<div><h3 style="margin:0">Пулы номеров</h3><p class="hint mb0">Занятость диапазонов по кабинетам и пулам. Свободные добавочные — клик копирует номер.</p></div>';
   c.appendChild(head);
   c.appendChild(el('div',null,'<div style="height:14px"></div>'));
   const grid=el('div','grid stats');
@@ -1291,7 +1798,7 @@ function renderCabinets(c){
   const canManage = roleCan('canManagePools')||roleCan('canManageCabinets');
   const isAdmin = roleCan('canManageCabinets');
   const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Личные кабинеты Mango</h3><p class="hint mb0">Каждый кабинет — отдельная ВАТС со своей нумерацией. '+(isAdmin?'Полный доступ: поля, ключи, пулы. Домен SIP подтягивается автоматически из API кабинета.':(canManage?'Доступ менеджера: только пулы добавочных.':''))+'</p></div>';
+  head.innerHTML='<div><h3 style="margin:0">Личные кабинеты Mango</h3></div>';
   if(isAdmin) head.appendChild(btn('＋ Добавить кабинет','ghost sm',()=>cabinetModal()));
   c.appendChild(head);
   c.appendChild(el('div',null,'<div style="height:14px"></div>'));
@@ -1403,7 +1910,7 @@ async function deleteCabinet(id){
 function renderUsers(c){
   if(!roleCan('canManageUsers')){c.appendChild(empty('Нет доступа'));return;}
   const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Пользователи приложения</h3><p class="hint mb0">RBAC: администратор / менеджер.</p></div>';
+  head.innerHTML='<div><h3 style="margin:0">Пользователи приложения</h3></div>';
   head.appendChild(btn('＋ Добавить','ghost sm',()=>userModal()));
   c.appendChild(head); c.appendChild(el('div',null,'<div style="height:14px"></div>'));
   apiGetUsers().then(users=>{
@@ -1452,7 +1959,7 @@ async function deleteUser(id, usersCache){
 function renderAudit(c){
   if(!roleCan('canViewAudit')){c.appendChild(empty('Нет доступа'));return;}
   const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Журнал действий</h3><p class="hint mb0">JSONL: входы, CRUD пользователей/кабинетов, сотрудники/SIP. Новые — сверху.</p></div>';
+  head.innerHTML='<div><h3 style="margin:0">Журнал действий</h3></div>';
   c.appendChild(head);
   c.appendChild(el('div',null,'<div style="height:10px"></div>'));
 
@@ -1579,6 +2086,56 @@ async function clearAuditAll(){
     toast('Журнал очищен: удалено '+r.removed,'ok');
     APP.audit.page=0; await loadAudit();
   }catch(e){toast(e.message,'err');}
+}
+
+/* =========================================================================
+   СПРАВКА
+   ========================================================================= */
+function renderHelp(c){
+  const head=el('div','between');
+  head.innerHTML='<div><h3 style="margin:0">Справка</h3></div>';
+  c.appendChild(head);
+  c.appendChild(el('div',null,'<div style="height:10px"></div>'));
+  if(roleCan('canManageHelp')){
+    const bar=el('div','toolbar');
+    bar.appendChild(btn('✎ Редактировать','ghost sm',()=>helpEditModal()));
+    c.appendChild(bar);
+  }
+  const card=el('div','card'); card.id='helpCard';
+  card.innerHTML='<p class="muted">Загрузка…</p>';
+  c.appendChild(card);
+  if(!APP.help.loaded) loadHelp(); else paintHelp(card);
+}
+async function loadHelp(){
+  const card=$('#helpCard'); if(!card)return;
+  try{
+    const r=await apiGetHelp();
+    APP.help.text=r.help||''; APP.help.loaded=true;
+    paintHelp(card);
+  }catch(e){ card.innerHTML='<p class="muted">Не удалось загрузить справку: '+esc(e.message)+'</p>'; }
+}
+function paintHelp(card){
+  const t=APP.help.text||'';
+  // обычный текст: переводы строк → <br>, остальное экранируем
+  card.innerHTML = t ? '<div class="help-text">'+esc(t).replace(/\n/g,'<br>')+'</div>'
+                     : '<p class="muted">Текст справки не задан. '+
+                       (roleCan('canManageHelp')?'Нажмите «Редактировать», чтобы заполнить.':'')+'</p>';
+}
+function helpEditModal(){
+  const body='<div class="field"><label>Текст справки (обычный текст, переводы строк сохраняются)</label>'+
+    '<textarea id="hText" rows="22" style="width:100%;font-family:inherit;font-size:14px;line-height:1.5;resize:vertical;box-sizing:border-box">'+esc(APP.help.text||'')+'</textarea></div>'+
+    '<div class="row" style="margin-top:14px"><button class="btn" id="hSave">Сохранить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+  openModal('Редактирование справки',body,'help-editor');
+  const ta=$('#hText'); if(ta){ ta.focus(); ta.setSelectionRange(ta.value.length,ta.value.length); }
+  $('#hSave').onclick=async()=>{
+    const t=$('#hText').value;
+    try{
+      await apiSaveHelp(t);
+      APP.help.text=t; APP.help.loaded=true;
+      closeModal(); toast('Справка сохранена','ok');
+      const c=$('#helpCard'); if(c) paintHelp(c);
+    }catch(e){ toast('Не удалось сохранить: '+e.message,'err'); }
+  };
 }
 
 /* =========================================================================

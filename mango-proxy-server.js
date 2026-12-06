@@ -19,8 +19,10 @@
  *        sign = sha256(vpbx_api_key + json + vpbx_api_secret)
  *        тело: vpbx_api_key=<..>&sign=<..>&json=<..>  (form-urlencoded)
  *      Поддерживаемые endpoint'ы Mango: config/users/request, roles,
- *      incominglines, domains, sips, member/create|update|delete,
- *      sip/create|update|delete.
+ *      incominglines, domains, sips, groups, schemas, forwarding/numbers,
+ *      member/create|update|delete, sip/create|update|delete,
+ *      group/create|update|delete, schema/set,
+ *      forwarding/number/add|change|remove.
  *   5. Журнал аудита (audit.log, JSONL): входы, CRUD пользователей/кабинетов,
  *      CRUD сотрудников/SIP, очистка журнала. Чтение/скачивание/очистка —
  *      только admin.
@@ -38,13 +40,19 @@ const fs = require('fs');
 const path = require('path');
 
 const PORT = process.env.PORT || 3000;
+// HOST: интерфейс для прослушивания. По умолчанию 127.0.0.1 — приложение не торчит наружу
+// напрямую, доступ идёт через реверс-прокси (nginx). Для стендов без nginx можно задать HOST=0.0.0.0.
+const HOST = process.env.HOST || '127.0.0.1';
 const HERE = __dirname;
 const HTML_FILE = path.join(HERE, 'mango-vpbx-manager.html');
 const DATA_FILE = path.join(HERE, 'mango-proxy-data.json');
 const AUDIT_FILE = path.join(HERE, 'audit.log');
 const SESSION_TTL = 8 * 60 * 60 * 1000; // 8 часов
 
-const MANGO_BASE = 'https://app.mango-office.ru/vpbx/';
+// URL API Mango Office. По умолчанию — прод-адрес, в проде НЕ меняется.
+// Переменная оставлена для: тестов на локальном stub (MANGO_BASE=http://localhost:PORT/vpbx/),
+// смены хоста API Mango или прокси/зеркала в контуре компании.
+const MANGO_BASE = process.env.MANGO_BASE || 'https://app.mango-office.ru/vpbx/';
 const EXT_FIELDS = [
   'general.user_id', 'general.sips', 'groups', 'general.access_role_id',
   'telephony.dial_alg', 'telephony.numbers.schedule', 'telephony.line_id',
@@ -53,9 +61,57 @@ const EXT_FIELDS = [
 ];
 
 const ROLES = {
-  admin:   { label: 'Администратор', canManageCabinets: true,  canManageUsers: true,  canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: true  },
-  manager: { label: 'Менеджер',      canManageCabinets: false, canManageUsers: false, canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: false },
+  admin:   { label: 'Администратор', canManageCabinets: true,  canManageUsers: true,  canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: true,  canManageHelp: true  },
+  manager: { label: 'Модератор',     canManageCabinets: false, canManageUsers: false, canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: false, canManageHelp: false },
+  viewer:  { label: 'Гость (read-only)', canManageCabinets: false, canManageUsers: false, canManagePools: false, canManageEmployees: false, canRefresh: true, canViewAudit: false, canManageHelp: false },
 };
+
+/* Текст справки по умолчанию (как readme). Подкладывается в data.help при первом
+ * старте; затем администратор может свободно редактировать через раздел «Справка».
+ * Хранится как обычный текст — переводы строк сохраняются. */
+const DEFAULT_HELP = [
+  'Манго ВАТС — панель администрирования',
+  '',
+  'Приложение для управления виртуальными АТС Mango Office: сотрудники, SIP, группы, ' +
+  'номера ВАТС, схемы распределения и правила переадресации — в одном окне, по всем ' +
+  'кабинетам сразу.',
+  '',
+  'Разделы',
+  '• Дашборд — сводка по сотрудникам и кабинетам, быстрые метрики.',
+  '• Сотрудники — общий список по всем кабинетам: добавочный, SIP, статус, группа, ' +
+  'схема. Поиск, фильтры, сортировка, массовые операции, экспорт в CSV.',
+  '• Группы — группы дозвона кабинета: состав операторов, алгоритм распределения.',
+  '• Номера ВАТС — внешние номера кабинета и привязка к схемам.',
+  '• Схемы — схемы распределения звонков по времени и условиям.',
+  '• Переадресации — правила переадресации по клиентским номерам.',
+  '• Пулы номеров — диапазоны добавочных по кабинетам (для менеджеров).',
+  '• Кабинеты — подключение кабинетов Mango (vpbx_id, api_key, api_salt, домен).',
+  '• Пользователи — учётные записи приложения и роли (только администратор).',
+  '• Журнал — аудит действий: входы, CRUD, операции с Mango (только администратор).',
+  '• Справка — этот текст. Редактирование доступно только администраторам.',
+  '',
+  'Роли',
+  '• Администратор — полный доступ: кабинеты, пользователи, справка, журнал, ' +
+  'все операции с сотрудниками/SIP/телефонией.',
+  '• Модератор — управление сотрудниками, SIP и пулами номеров; без доступа к ' +
+  'кабинетам, пользователям, журналу и редактированию справки.',
+  '• Гость (read-only) — только просмотр и поиск по тем же разделам, что у модератора; ' +
+  'без редактирования и без раздела «Кабинеты».',
+  '',
+  'Как начать',
+  '1. Администратор добавляет кабинет (раздел «Кабинеты»): vpbx_id, api_key и ' +
+  'api_salt берутся в личном кабинете Mango Office → Настройки → API.',
+  '2. После сохранения сотрудники подгружаются из Mango автоматически.',
+  '3. Смените пароль администратора по умолчанию (admin/admin) в разделе «Пользователи».',
+  '',
+  'Замечание об API Mango',
+  'Некоторые операции (удаление группы/правила переадресации) выполняются мгновенно ' +
+  'на стороне записи, но в списке (чтение) могут «видны» ещё несколько минут — это ' +
+  'поведение самого API Mango Office. Приложение удаляет запись из интерфейса ' +
+  'оптимистично сразу; кнопка «↻ Обновить» принудительно перечитывает данные из Mango.',
+  '',
+  'Поддержка: обратитесь к администратору системы.',
+].join('\n');
 
 /* ----------------------------- хранилище ----------------------------- */
 function loadData() {
@@ -64,9 +120,10 @@ function loadData() {
     const d = JSON.parse(raw);
     if (!d.users) d.users = [];
     if (!d.cabinets) d.cabinets = [];
+    if (typeof d.help !== 'string') d.help = DEFAULT_HELP; // первый старт / старый файл
     return d;
   } catch (e) {
-    const seed = { users: [makeUser('admin', 'Администратор', 'admin', 'admin')], cabinets: [] };
+    const seed = { users: [makeUser('admin', 'Администратор', 'admin', 'admin')], cabinets: [], help: DEFAULT_HELP };
     saveData(seed);
     return seed;
   }
@@ -256,6 +313,12 @@ function maskPayload(p){
   if('sip_password' in c) c.sip_password='***';
   return c;
 }
+// идентификатор объекта операции для журнала: приоритет — id-поля, затем человекочитаемые
+function deriveTarget(p){
+  if(!p || typeof p!=='object') return null;
+  return p.user_id || p.sip_id || p.group_id || p.forward_id || p.line_id || p.schema_id
+    || p.login || p.client_phone_number || p.name || null;
+}
 async function mangoRequestUsers(cabinet) {
   const data = await mangoCall(cabinet, 'config/users/request', { ext_fields: EXT_FIELDS });
   if (Array.isArray(data)) return { users: data };
@@ -266,15 +329,21 @@ async function mangoRequestUsers(cabinet) {
 
 /* read-only Mango endpoint'ы: имя -> [mango_path, json_body] */
 const MANGO_READ = {
-  roles:   ['roles', {}],
-  lines:   ['incominglines', {}],
-  domains: ['domains', {}],
-  sips:    ['sips', {}],
+  roles:      ['roles', {}],
+  lines:      ['incominglines', {}],
+  domains:    ['domains', {}],
+  sips:       ['sips', {}],
+  groups:     ['groups', {show_users:1}],
+  schemas:    ['schemas', {}],
+  forwarding: ['forwarding/numbers', {}],
 };
-/* mutating Mango endpoint'ы (сотрудники / SIP) */
+/* mutating Mango endpoint'ы (сотрудники / SIP / группы / схемы / правила переадресации) */
 const MANGO_WRITE = [
   'member/create', 'member/update', 'member/delete',
   'sip/create', 'sip/update', 'sip/delete',
+  'group/create', 'group/update', 'group/delete',
+  'schema/set',
+  'forwarding/number/add', 'forwarding/number/change', 'forwarding/number/remove',
 ];
 
 /* ----------------------------- маршруты API ----------------------------- */
@@ -419,7 +488,7 @@ async function apiRoute(req, res, parsed) {
   }
 
   // mango proxy: GET /api/mango/<name>?cabinet=ID  (read-only)
-  const mangoRead = p.match(/^\/api\/mango\/(users|roles|lines|domains|sips)$/);
+  const mangoRead = p.match(/^\/api\/mango\/(users|roles|lines|domains|sips|groups|schemas|forwarding)$/);
   if (mangoRead && method === 'GET') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     const cabId = q.get('cabinet');
@@ -454,7 +523,7 @@ async function apiRoute(req, res, parsed) {
     if (!cab) return sendText(res, 404, 'Кабинет не найден');
     try {
       const result = await mangoCall(cab, op, payload || {});
-      const target = (payload && (payload.user_id || payload.sip_id)) || (payload && payload.login) || null;
+      const target = deriveTarget(payload);
       const code = (result && result.result != null) ? Number(result.result) : null;
       const ok = !(code != null && code !== 1000);
       // логируем каждый write-запрос: payload (без паролей) + код результата + признак успеха
@@ -462,7 +531,7 @@ async function apiRoute(req, res, parsed) {
       return send(res, 200, result);
     } catch (e) {
       // HTTP/сетевая ошибка обращения к Mango — тоже логируем как ошибку
-      const target = (payload && (payload.user_id || payload.sip_id)) || (payload && payload.login) || null;
+      const target = deriveTarget(payload);
       logAudit(s, op, { cabinet: cab.name, target, payload: maskPayload(payload), result: 'http_error', ok: false, error: String(e && e.message || e).slice(0, 300) }, req);
       return sendText(res, 502, e.message);
     }
@@ -518,6 +587,25 @@ async function apiRoute(req, res, parsed) {
     return send(res, 200, { ok: true, removed: all.length - keep.length, kept: keep.length });
   }
 
+  // справка: чтение (любой авторизованный), запись (только администратор)
+  if (p === '/api/help' && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    const data = loadData();
+    return send(res, 200, { ok: true, help: data.help || '', canEdit: can(s, 'canManageHelp') });
+  }
+  if (p === '/api/help' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageHelp')) return sendText(res, 403, 'Нет прав на редактирование справки');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const text = String(body && body.help != null ? body.help : '');
+    if (text.length > 20000) return sendText(res, 400, 'Текст справки слишком длинный (макс. 20000 символов)');
+    const data = loadData();
+    data.help = text;
+    saveData(data);
+    logAudit(s, 'help.update', { length: text.length }, req);
+    return send(res, 200, { ok: true, help: text });
+  }
+
   return sendText(res, 404, 'Не найдено: ' + method + ' ' + p);
 }
 
@@ -551,11 +639,11 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
   const data = loadData();
   console.log('========================================================');
   console.log(' Манго ВАТС — прокси-сервер запущен');
-  console.log('   Открыть:        http://localhost:' + PORT + '/');
+  console.log('   Слушает:        http://' + HOST + ':' + PORT + '/ (доступ через nginx)');
   console.log('   Логин по умолч.: admin / admin  (смените пароль!)');
   console.log('   Данные:         ' + DATA_FILE);
   console.log('   Журнал:         ' + AUDIT_FILE);
