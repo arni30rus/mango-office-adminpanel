@@ -58,6 +58,12 @@ const MANGO_BASE = process.env.MANGO_BASE || 'https://app.mango-office.ru/vpbx/'
 // По умолчанию /data/tftp — стандартный корень tftpd-hpa/dnsmasq в проде.
 // Для стенда/тестов задайте TFTP_DIR=/tmp/tftptest (или другой доступный путь).
 const TFTP_DIR = process.env.TFTP_DIR || '/data/tftp';
+// Лог tftpd-hpa (через rsyslog, см. README). Отсюда читаем RRQ-запросы <MAC>.cfg,
+// чтобы собрать таблицу «номер → MAC → IP → дата» (раздел «IP-адреса»).
+// На стенде задайте TFTP_LOG=/tmp/tftpdtest.log (или другой доступный путь).
+const TFTP_LOG = process.env.TFTP_LOG || '/var/log/tftpd.log';
+// Кэш-таблица IP-телефонов. Перезаписывается при каждом обновлении лога.
+const TFTP_IPS_FILE = path.join(HERE, 'tftp-ips.json');
 const EXT_FIELDS = [
   'general.user_id', 'general.sips', 'groups', 'general.access_role_id',
   'telephony.dial_alg', 'telephony.numbers.schedule', 'telephony.line_id',
@@ -89,6 +95,9 @@ const DEFAULT_HELP = [
   '• Номера ВАТС — внешние номера кабинета и привязка к схемам.',
   '• Схемы — схемы распределения звонков по времени и условиям.',
   '• Переадресации — правила переадресации по клиентским номерам.',
+  '• IP-адреса — телефоны, запросившие конфиг по TFTP: MAC, IP и добавочный ' +
+  '(из account.1.label конфига). Источник — лог tftpd-hpa; если конфига нет — ' +
+  'телефон настроен вручную (без номера). Клик по IP копирует адрес.',
   '• Пулы номеров — диапазоны добавочных по кабинетам (для менеджеров).',
   '• Кабинеты — подключение кабинетов Mango (vpbx_id, api_key, api_salt, домен).',
   '• Пользователи — учётные записи приложения и роли (только администратор).',
@@ -294,6 +303,85 @@ function distinctAuditValues(rows, key) {
   const s = new Set();
   rows.forEach(r => { if (r && r[key] != null && r[key] !== '') s.add(String(r[key])); });
   return [...s].sort();
+}
+
+/* ----------------------------- TFTP: таблица IP-телефонов ----------------------------- */
+/* Разбор лога tftpd-hpa (rsyslog): ищем строки RRQ для файлов <MAC>.cfg и собираем
+ * таблицу { mac, ip, number, date }. Запросы y000000000000.cfg (общий конфиг Yealink),
+ * SEP<MAC>.xml.cnf (Cisco) и прочее — игнорируем (фильтр «ровно 12 hex + .cfg»).
+ * Номер берём из файла <TFTP_DIR>/<MAC>.cfg (account.1.label, запас — user_name/auth_name).
+ * Если файла нет (телефон настроен вручную, без нашего конфига) — number пусто.
+ * По MAC оставляем самую свежую запись (последний IP и дату обращения). */
+const MONTHS = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };
+function syslogToDate(header) {
+  // header вида "Dec  8 10:23:45" (год в syslog нет — подставляем текущий,
+  // откатываясь на прошлый год, если месяц «новее» текущего — лог может быть
+  // за конец декабря, а сейчас январь)
+  const m = /^(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})/.exec(header);
+  if (!m) return null;
+  const mon = MONTHS[m[1].toLowerCase()];
+  if (mon == null) return null;
+  const now = new Date();
+  let year = now.getFullYear();
+  if (mon > now.getMonth()) year -= 1;
+  const d = new Date(year, mon, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]));
+  return isNaN(d.getTime()) ? null : d;
+}
+function readTftpIpsCache() {
+  try { return JSON.parse(fs.readFileSync(TFTP_IPS_FILE, 'utf8')); }
+  catch (e) { return { items: [], refreshedAt: null }; }
+}
+function writeTftpIpsCache(cache) {
+  const tmp = TFTP_IPS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(cache, null, 2), 'utf8');
+  fs.renameSync(tmp, TFTP_IPS_FILE);
+}
+// Извлекаем «номер» из файла конфига телефона: account.1.label (основной),
+// запас — account.1.user_name / account.1.auth_name (часто там добавочный/SIP-логин).
+function readPhoneLabel(mac) {
+  const file = path.join(TFTP_DIR, mac + '.cfg');
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return null; }   // файла нет → вручную
+  const pick = (key) => {
+    const re = new RegExp('^' + key + '\\s*=\\s*(.+?)\\s*$', 'm');
+    const m = re.exec(raw);
+    if (!m) return '';
+    return m[1].replace(/^["']|["']$/g, '').trim();
+  };
+  return pick('account\\.1\\.label') || pick('account\\.1\\.user_name') || pick('account\\.1\\.auth_name') || '';
+}
+function parseTftpLog() {
+  let raw;
+  let logPresent = true;
+  try { raw = fs.readFileSync(TFTP_LOG, 'utf8'); }
+  catch (e) { logPresent = false; }
+  if (!logPresent) {
+    const c = readTftpIpsCache();
+    return { items: c.items || [], refreshedAt: c.refreshedAt, logPath: TFTP_LOG, logPresent: false, tftpDir: TFTP_DIR };
+  }
+  const macRe = /\b([0-9A-Fa-f]{12})\.cfg\b/;            // ровно 12 hex — отсекает y00…cfg, SEP*.xml и т.п.
+  const ipRe = /\b(\d{1,3}(?:\.\d{1,3}){3})\b/;
+  const tsRe = /^(\w{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2})/;
+  const byMac = new Map();                               // mac -> { mac, ip, date, dateMs }
+  for (const line of raw.split(/\r?\n/)) {
+    const fm = macRe.exec(line);
+    if (!fm) continue;                                   // не MAC.cfg — пропускаем
+    const ip = (ipRe.exec(line) || [])[1];
+    if (!ip) continue;                                   // IP в строке нет (малоинтересно)
+    const mac = fm[1];
+    const d = syslogToDate((tsRe.exec(line) || [])[1] || '');
+    const dateMs = d ? d.getTime() : Date.now();
+    const cur = byMac.get(mac);
+    if (!cur || dateMs >= cur.dateMs) {
+      byMac.set(mac, { mac, ip, date: d ? d.toISOString() : new Date().toISOString(), dateMs });
+    }
+  }
+  const items = [...byMac.values()]
+    .map(r => ({ mac: r.mac, ip: r.ip, number: readPhoneLabel(r.mac) || '', date: r.date }))
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));   // свежие сверху
+  const cache = { items, refreshedAt: new Date().toISOString() };
+  try { writeTftpIpsCache(cache); } catch (e) { /* каталог приложения недоступен для записи — не致命, вернём как есть */ }
+  return { items, refreshedAt: cache.refreshedAt, logPath: TFTP_LOG, logPresent: true, tftpDir: TFTP_DIR };
 }
 
 /* ----------------------------- Mango API ----------------------------- */
@@ -633,6 +721,13 @@ async function apiRoute(req, res, parsed) {
     catch (e) { return sendText(res, 500, 'Не удалось записать файл в ' + TFTP_DIR + ': ' + e.message + ' — проверьте, что каталог существует и у службы есть права на запись'); }
     logAudit(s, 'config.save', { mac: macRaw, file: macRaw + '.cfg' }, req);
     return send(res, 200, { ok: true, file: macRaw + '.cfg', path: file });
+  }
+
+  // IP-адреса телефонов: разбор лога tftpd-hpa -> таблица {mac, ip, number, date}.
+  // Доступен любому авторизованному пользователю (статусная информация, как дашборд).
+  if (p === '/api/ips' && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    return send(res, 200, parseTftpLog());
   }
 
   // аудит: чтение (admin)

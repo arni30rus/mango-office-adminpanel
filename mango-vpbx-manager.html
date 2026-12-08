@@ -279,8 +279,8 @@
    пишет журнал аудита (JSONL), отдаёт этот HTML.
    ========================================================================= */
 
-// Версия приложения. Jтображается в подвале сайдбара.
-const APP_VERSION = '1.0.2';
+// Версия приложения. Меняйте только здесь — отображается в подвале сайдбара.
+const APP_VERSION = '1.0.1';
 
 const APP = {
   session: null,         // {user, role}
@@ -444,6 +444,11 @@ async function apiDeleteCfgTemplate(id){
 }
 async function apiSaveCfgFile(mac, content){
   const r = await fetch('/api/configs/save',{method:'POST',headers:authHeaders(),body:JSON.stringify({mac, content})});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiGetIps(){
+  const r = await fetch('/api/ips',{headers:authHeaders()});
   if(!r.ok) throw new Error(await r.text());
   return await r.json();
 }
@@ -643,6 +648,7 @@ const VIEWS = [
   {id:'numbers',   label:'Номера ВАТС',     ic:'☎'},
   {id:'schemes',   label:'Схемы',           ic:'🔀'},
   {id:'forward',   label:'Переадресации',   ic:'↪'},
+  {id:'ips',       label:'IP-адреса',       ic:'🖥'},
   {id:'configs',   label:'Генератор конфигов', ic:'⚙'},
   {id:'pools',     label:'Пулы номеров',    ic:'▦'},
   {id:'cabinets',  label:'Кабинеты',        ic:'🗂'},
@@ -691,6 +697,7 @@ function renderView(){
     case 'numbers':   renderNumbers(c);   break;
     case 'schemes':   renderSchemes(c);   break;
     case 'forward':   renderForward(c);   break;
+    case 'ips':       renderIPs(c);       break;
     case 'configs':   renderConfigs(c);   break;
     case 'pools':     renderPools(c);     break;
     case 'cabinets':  renderCabinets(c);  break;
@@ -865,6 +872,22 @@ function renderFilters(c, opts){
     s.onchange=()=>{f.status=s.value;APP.page=1; renderDirResults();};
     wrap.appendChild(s);
   }
+  // CSV-экспорт в той же строке, что поиск и фильтры (как в разделе IP-адреса).
+  // rows — функция: данные собираются на момент клика, с учётом текущих фильтров/поиска.
+  if(opts.csv){
+    const cfg=opts.csv;
+    const b=btn('⬇ CSV','ghost sm',()=>{
+      const rows=cfg.rows();
+      if(!rows || !rows.length){ toast('Нет данных для экспорта','err'); return; }
+      const cols=Object.keys(rows[0]);
+      const lines=[cols.join(';')].concat(rows.map(r=>cols.map(c=>csvCell(r[c])).join(';')));
+      const blob=new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'});
+      const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=cfg.name;a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+      toast('Экспортировано '+rows.length+' строк','ok');
+    });
+    wrap.appendChild(b);
+  }
   c.appendChild(wrap);
 }
 function searchBox(){
@@ -895,7 +918,13 @@ function stat(lbl,val,cls,sub){
 function renderDirectory(c){
   // Панель фильтров стабильна — не перестраивается при поиске/смене страницы/сортировке,
   // поэтому курсор в строке поиска не теряется. Обновляется только #dirResults.
-  renderFilters(c,{status:true});
+  renderFilters(c,{status:true, csv:{
+    name:'spravochnik.csv',
+    rows:()=>sortEmployees(filteredEmployees()).map(e=>({
+      cabinet:e.cabinetName, extension:e.extension, name:e.name, sip:sipLabel(e),
+      line_id:lineLabel(e), email:e.email, mobile:e.mobile, department:e.department, position:e.position
+    }))
+  }});
   if(roleCan('canManageEmployees')){
     c.appendChild(btn('＋ Создать сотрудника','ghost sm',()=>employeeModal()));
     c.appendChild(el('div',null,'<div style="height:10px"></div>'));
@@ -917,10 +946,6 @@ function renderDirResults(){
     '<span class="badge off"><span class="dot"></span>выключено: '+all.filter(e=>!e.isFree&&e.anyStatus==='off').length+'</span> '+
     '<span class="badge warn"><span class="dot"></span>свободных записей: '+freeN+'</span> '+
     '<span class="pill">всего: '+total+'</span>'));
-  between.appendChild(csvBtn(all.map(e=>({
-    cabinet:e.cabinetName, extension:e.extension, name:e.name, sip:sipLabel(e),
-    line_id:lineLabel(e), email:e.email, mobile:e.mobile, department:e.department, position:e.position
-  })),'spravochnik.csv'));
   res.appendChild(between);
   if(!total){res.appendChild(empty('Сотрудники не найдены'));return;}
   // пагинация
@@ -1375,7 +1400,7 @@ function tgTotals(html){ const d=el('div'); d.style.marginBottom='8px'; d.innerH
 // Нужна, т.к. API Манго имеет задержку чтения после записи: сразу после изменений в ЛК Манго
 // (или сделанных кем-то ещё) локальный кеш может быть устаревшим — кнопка принудительно перечитывает.
 function tgRefreshBtn(key, renderFn){
-  const b=btn('↻','ghost sm',()=>{ tgInvalidate(key, tgCab()); APP.tgPage[key]=1; renderFn(); });
+  const b=btn('↻ Обновить','ghost sm',()=>{ tgInvalidate(key, tgCab()); APP.tgPage[key]=1; renderFn(); });
   b.title='Обновить (сбросить кеш и перечитать из Манго)';
   return b;
 }
@@ -1744,6 +1769,92 @@ async function forwardDelete(n){
     else renderForwardList();
   }
   catch(e){ toast('Удалить правило не удалось: '+e.message,'err'); }
+}
+
+/* ---------- IP-адреса (таблица телефонов из лога tftpd-hpa) ---------- */
+function ipsRel(iso){
+  if(!iso) return '';
+  const ms=Date.now()-new Date(iso).getTime();
+  if(isNaN(ms)||ms<0) return '';
+  const s=Math.floor(ms/1000);
+  if(s<60) return 'только что';
+  if(s<3600) return Math.floor(s/60)+' мин назад';
+  if(s<86400) return Math.floor(s/3600)+' ч назад';
+  if(s<2592000) return Math.floor(s/86400)+' дн назад';
+  return Math.floor(s/2592000)+' мес назад';
+}
+function renderIPs(c){
+  tgHead(c,'IP-адреса','Клик по IP копирует адрес в буфер. Если конфига нет — телефон настроен вручную.');
+  if(!APP.ips) APP.ips={f:'all', data:null};
+  const st=APP.ips;
+  const tools=el('div','toolbar');
+  tools.appendChild(tgSearchBox('Поиск: MAC, IP, номер…', 'ips', renderIPsList));
+  const fSel=el('select','sel');
+  fSel.innerHTML=[['all','Все'],['with','С номером'],['without','Без номера']].map(o=>'<option value="'+o[0]+'"'+(st.f===o[0]?' selected':'')+'>'+o[1]+'</option>').join('');
+  fSel.onchange=()=>{st.f=fSel.value;APP.tgPage.ips=1;renderIPsList();};
+  tools.appendChild(fSel);
+  // CSV-экспорт текущей выборки (с учётом фильтра и поиска, как в таблице).
+  const csvB=btn('⬇ CSV','ghost sm',()=>{
+    const data=st.data;
+    if(!data || !Array.isArray(data.items) || !data.items.length){ toast('Нет данных для экспорта','err'); return; }
+    let rows=data.items;
+    if(st.f==='with') rows=rows.filter(r=>r.number);
+    else if(st.f==='without') rows=rows.filter(r=>!r.number);
+    const q=(APP.tgQ.ips||'').trim().toLowerCase();
+    if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')).toLowerCase().includes(q));
+    if(!rows.length){ toast('Нет данных для экспорта','err'); return; }
+    const head=['Номер','MAC','IP','Дата запроса'];
+    const lines=[head.join(';')].concat(rows.map(r=>{
+      const cells=[r.number||'', r.mac||'', r.ip||'', r.date?new Date(r.date).toLocaleString('ru-RU'):''];
+      return cells.map(csvCell).join(';');
+    }));
+    const blob=new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'});
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='ip-phones.csv'; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    toast('Экспортировано '+rows.length+' строк','ok');
+  });
+  tools.appendChild(csvB);
+  const rb=el('button','btn ghost sm','↻ Обновить');
+  rb.onclick=()=>{st.data=null;APP.tgPage.ips=1;renderIPsList();};
+  tools.appendChild(rb);
+  c.appendChild(tools);
+  const res=el('div'); res.id='ipsRes'; c.appendChild(res);
+  renderIPsList();
+}
+async function renderIPsList(){
+  const res=document.getElementById('ipsRes'); if(!res)return;
+  const st=APP.ips;
+  if(!st.data){
+    res.innerHTML=''; const ld=tgLoadingEl(res,'Чтение лога TFTP…');
+    try{ st.data=await apiGetIps(); }
+    catch(e){ ld.remove(); res.appendChild(empty('Ошибка: '+e.message)); return; }
+  }
+  const d=st.data;
+  const items=Array.isArray(d.items)?d.items:[];
+  let rows=items;
+  if(st.f==='with') rows=rows.filter(r=>r.number);
+  else if(st.f==='without') rows=rows.filter(r=>!r.number);
+  const q=(APP.tgQ.ips||'').trim().toLowerCase();
+  if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')).toLowerCase().includes(q));
+  const total=items.length, withN=items.filter(r=>r.number).length, withoutN=total-withN;
+  res.innerHTML='';
+  res.appendChild(tgTotals('<b>Телефонов: '+total+'</b> · с номером: '+withN+' · без номера: '+withoutN+(d.refreshedAt?(' <span class="muted">· лог обновлён: '+esc(new Date(d.refreshedAt).toLocaleString('ru-RU'))+'</span>'):'')));
+  if(d.logPresent===false){
+    res.appendChild(el('div','card empty','Лог не найден, см. README.'));
+  }
+  if(!rows.length){ res.appendChild(empty(q||st.f!=='all'?'Ничего не найдено':'Запросы конфигов в логе отсутствуют')); return; }
+  const {pager,slice}=tgPager(rows.length,'ips',renderIPsList);
+  const list=slice(rows);
+  const t=el('div','tbl-wrap');
+  t.innerHTML='<table><thead><tr><th>Номер</th><th>MAC</th><th>IP</th><th>Дата запроса</th></tr></thead><tbody>'+
+    list.map(r=>{
+      const num=r.number?'<b>'+esc(r.number)+'</b>':'<span class="muted">— вручную</span>';
+      const ipBtn='<button class="btn ghost sm" data-ip="'+esc(r.ip||'')+'" style="font-family:ui-monospace,Consolas,monospace">'+esc(r.ip||'—')+'</button>';
+      const dt=r.date?('<div>'+esc(new Date(r.date).toLocaleString('ru-RU'))+'</div><span class="muted">'+esc(ipsRel(r.date))+'</span>'):'<span class="muted">—</span>';
+      return '<tr><td>'+num+'</td><td style="font-family:ui-monospace,Consolas,monospace">'+esc(r.mac||'')+'</td><td>'+ipBtn+'</td><td>'+dt+'</td></tr>';
+    }).join('')+'</tbody></table>';
+  res.appendChild(t); res.appendChild(pager);
+  t.querySelectorAll('[data-ip]').forEach(b=>b.onclick=()=>copyText(b.getAttribute('data-ip'),'IP '));
 }
 
 /* ---------- Генератор конфигов (автопровижен телефонов) ---------- */
@@ -2491,18 +2602,6 @@ function closeModal(){$('#modal').classList.remove('open');}
 $('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
 
-function csvBtn(rows,name){
-  const b=btn('⬇ CSV','ghost sm',()=>{
-    if(!rows.length){toast('Нет данных для экспорта','err');return;}
-    const cols=Object.keys(rows[0]);
-    const lines=[cols.join(';')].concat(rows.map(r=>cols.map(c=>csvCell(r[c])).join(';')));
-    const blob=new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'});
-    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();
-    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-    toast('Экспортировано '+rows.length+' строк','ok');
-  });
-  return b;
-}
 function csvCell(v){
   if(v==null)return '';
   const s=String(v).replace(/"/g,'""');
