@@ -53,6 +53,11 @@ const SESSION_TTL = 8 * 60 * 60 * 1000; // 8 часов
 // Переменная оставлена для: тестов на локальном stub (MANGO_BASE=http://localhost:PORT/vpbx/),
 // смены хоста API Mango или прокси/зеркала в контуре компании.
 const MANGO_BASE = process.env.MANGO_BASE || 'https://app.mango-office.ru/vpbx/';
+
+// Каталог для автопровижена телефонов (TFTP/HTTP). Сюда пишутся <MAC>.cfg.
+// По умолчанию /data/tftp — стандартный корень tftpd-hpa/dnsmasq в проде.
+// Для стенда/тестов задайте TFTP_DIR=/tmp/tftptest (или другой доступный путь).
+const TFTP_DIR = process.env.TFTP_DIR || '/data/tftp';
 const EXT_FIELDS = [
   'general.user_id', 'general.sips', 'groups', 'general.access_role_id',
   'telephony.dial_alg', 'telephony.numbers.schedule', 'telephony.line_id',
@@ -61,9 +66,9 @@ const EXT_FIELDS = [
 ];
 
 const ROLES = {
-  admin:   { label: 'Администратор', canManageCabinets: true,  canManageUsers: true,  canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: true,  canManageHelp: true  },
-  manager: { label: 'Модератор',     canManageCabinets: false, canManageUsers: false, canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: false, canManageHelp: false },
-  viewer:  { label: 'Гость (read-only)', canManageCabinets: false, canManageUsers: false, canManagePools: false, canManageEmployees: false, canRefresh: true, canViewAudit: false, canManageHelp: false },
+  admin:   { label: 'Администратор', canManageCabinets: true,  canManageUsers: true,  canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: true,  canViewUsers: true, canManageHelp: true  },
+  manager: { label: 'Модератор',     canManageCabinets: false, canManageUsers: true,  canManagePools: true, canManageEmployees: true, canRefresh: true, canViewAudit: false, canViewUsers: true, canManageHelp: false },
+  viewer:  { label: 'Гость (read-only)', canManageCabinets: false, canManageUsers: false, canManagePools: false, canManageEmployees: false, canRefresh: true, canViewAudit: false, canViewUsers: true, canManageHelp: false },
 };
 
 /* Текст справки по умолчанию (как readme). Подкладывается в data.help при первом
@@ -120,6 +125,7 @@ function loadData() {
     const d = JSON.parse(raw);
     if (!d.users) d.users = [];
     if (!d.cabinets) d.cabinets = [];
+    if (!Array.isArray(d.cfgTemplates)) d.cfgTemplates = [];
     if (typeof d.help !== 'string') d.help = DEFAULT_HELP; // первый старт / старый файл
     return d;
   } catch (e) {
@@ -150,6 +156,14 @@ function hashPass(salt, pass) {
 }
 function checkPass(u, pass) { return u && u.passHash === hashPass(u.salt, pass); }
 function publicUser(u) { return { id: u.id, user: u.user, name: u.name, role: u.role }; }
+// Какие пользователи видит текущая сессия в разделе «Пользователи»:
+// admin — всех; manager — модераторов и гостей; viewer — только себя.
+function visibleUsers(s, users) {
+  if (!s) return [];
+  if (s.role === 'admin') return users;
+  if (s.role === 'manager') return users.filter(u => u.role === 'manager' || u.role === 'viewer');
+  return users.filter(u => u.user === s.user);
+}
 
 /* кабинеты: наружу отдаём без секретов (api_key/salt маскируются);
  * domain — не секрет, нужен фронту для автозаполнения SIP. */
@@ -383,12 +397,28 @@ async function apiRoute(req, res, parsed) {
     return send(res, 200, { user: s.user, role: s.role, name: s.name });
   }
 
-  // users (CRUD — admin)
+  // смена своего пароля — доступна любой авторизованной роли
+  if (p === '/api/me/password' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const newPass = String(body.newPass || '');
+    if (newPass.length < 4) return sendText(res, 400, 'Новый пароль слишком короткий (мин. 4 символа)');
+    const data = loadData();
+    const i = data.users.findIndex(x => x.user === s.user);
+    if (i < 0) return sendText(res, 404, 'Пользователь не найден');
+    if (!checkPass(data.users[i], body.oldPass || '')) return sendText(res, 403, 'Неверный текущий пароль');
+    data.users[i].passHash = hashPass(data.users[i].salt, newPass);
+    saveData(data);
+    logAudit(s, 'user.pass.change', { target: s.user }, req);
+    return send(res, 200, { ok: true });
+  }
+
+  // users (RBAC)
   if (p === '/api/users' && method === 'GET') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
-    if (!can(s, 'canManageUsers')) return sendText(res, 403, 'Нет прав');
+    if (!can(s, 'canViewUsers')) return sendText(res, 403, 'Нет прав');
     const data = loadData();
-    return send(res, 200, data.users.map(publicUser));
+    return send(res, 200, visibleUsers(s, data.users).map(publicUser));
   }
   if (p === '/api/users' && method === 'POST') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
@@ -396,9 +426,12 @@ async function apiRoute(req, res, parsed) {
     let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
     const data = loadData();
     if (!body.user || !body.role || !ROLES[body.role]) return sendText(res, 400, 'Укажите user и корректную role');
+    // модератор не может назначать администратора и править администраторов
+    if (s.role === 'manager' && body.role === 'admin') return sendText(res, 403, 'Модератор не может назначать администратора');
     if (body.id) {
       const i = data.users.findIndex(x => x.id === body.id);
       if (i < 0) return sendText(res, 404, 'Не найден');
+      if (s.role === 'manager' && data.users[i].role === 'admin') return sendText(res, 403, 'Нет прав на изменение администратора');
       data.users[i] = { ...data.users[i], user: String(body.user).trim(), name: body.name || body.user, role: body.role };
       if (body.pass) data.users[i].passHash = hashPass(data.users[i].salt, body.pass);
       saveData(data);
@@ -420,6 +453,7 @@ async function apiRoute(req, res, parsed) {
     const i = data.users.findIndex(x => x.id === userDel[1]);
     if (i < 0) return sendText(res, 404, 'Не найден');
     if (data.users[i].user === s.user) return sendText(res, 400, 'Нельзя удалить себя');
+    if (s.role === 'manager' && data.users[i].role === 'admin') return sendText(res, 403, 'Нет прав на удаление администратора');
     const removed = data.users[i].user;
     data.users.splice(i, 1); saveData(data);
     logAudit(s, 'user.delete', { target: removed }, req);
@@ -535,6 +569,70 @@ async function apiRoute(req, res, parsed) {
       logAudit(s, op, { cabinet: cab.name, target, payload: maskPayload(payload), result: 'http_error', ok: false, error: String(e && e.message || e).slice(0, 300) }, req);
       return sendText(res, 502, e.message);
     }
+  }
+
+  // === Генератор конфигов: шаблоны телефонов + сохранение <MAC>.cfg в TFTP_DIR ===
+  // GET /api/configs/templates — список сохранённых шаблонов
+  if (p === '/api/configs/templates' && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    const data = loadData();
+    return send(res, 200, data.cfgTemplates || []);
+  }
+  // POST /api/configs/templates — создать/обновить шаблон {id?, name, content}
+  if (p === '/api/configs/templates' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const name = String(body.name || '').trim();
+    const content = String(body.content || '');
+    if (!name) return sendText(res, 400, 'Укажите название шаблона');
+    if (!content) return sendText(res, 400, 'Шаблон пуст');
+    const data = loadData();
+    if (!Array.isArray(data.cfgTemplates)) data.cfgTemplates = [];
+    let tpl;
+    if (body.id) {
+      const i = data.cfgTemplates.findIndex(t => t.id === body.id);
+      if (i < 0) return sendText(res, 404, 'Шаблон не найден');
+      data.cfgTemplates[i] = { ...data.cfgTemplates[i], name, content };
+      tpl = data.cfgTemplates[i];
+    } else {
+      tpl = { id: 'tpl_' + crypto.randomBytes(6).toString('hex'), name, content, createdAt: new Date().toISOString() };
+      data.cfgTemplates.push(tpl);
+    }
+    saveData(data);
+    logAudit(s, 'config.template.save', { template: name, id: tpl.id }, req);
+    return send(res, 200, tpl);
+  }
+  // DELETE /api/configs/templates/:id
+  if (p.startsWith('/api/configs/templates/') && method === 'DELETE') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    const id = decodeURIComponent(p.split('/').pop());
+    const data = loadData();
+    if (!Array.isArray(data.cfgTemplates)) data.cfgTemplates = [];
+    const i = data.cfgTemplates.findIndex(t => t.id === id);
+    if (i < 0) return sendText(res, 404, 'Шаблон не найден');
+    const removed = data.cfgTemplates[i].name;
+    data.cfgTemplates.splice(i, 1); saveData(data);
+    logAudit(s, 'config.template.delete', { template: removed }, req);
+    return send(res, 200, { ok: true });
+  }
+  // POST /api/configs/save — сохранить сгенерированный конфиг как <MAC>.cfg в TFTP_DIR
+  if (p === '/api/configs/save' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const macRaw = String(body.mac || '').replace(/[^0-9A-Fa-f]/g, '');   // регистр сохраняется как введено
+    if (!/^[0-9A-Fa-f]{12}$/.test(macRaw)) return sendText(res, 400, 'MAC должен содержать 12 hex-символов (например 0015651234AB)');
+    const content = String(body.content || '');
+    if (!content) return sendText(res, 400, 'Конфиг пуст');
+    // Каталог TFTP_DIR должен существовать заранее (создавать не нужно). Просто пишем файл.
+    const file = path.join(TFTP_DIR, macRaw + '.cfg');
+    try { fs.writeFileSync(file, content, 'utf8'); }
+    catch (e) { return sendText(res, 500, 'Не удалось записать файл в ' + TFTP_DIR + ': ' + e.message + ' — проверьте, что каталог существует и у службы есть права на запись'); }
+    logAudit(s, 'config.save', { mac: macRaw, file: macRaw + '.cfg' }, req);
+    return send(res, 200, { ok: true, file: macRaw + '.cfg', path: file });
   }
 
   // аудит: чтение (admin)

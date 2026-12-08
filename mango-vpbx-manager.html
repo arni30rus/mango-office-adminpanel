@@ -279,8 +279,8 @@
    пишет журнал аудита (JSONL), отдаёт этот HTML.
    ========================================================================= */
 
-// Версия приложения. Меняйте только здесь — отображается в подвале сайдбара.
-const APP_VERSION = '1.0.1';
+// Версия приложения. Jтображается в подвале сайдбара.
+const APP_VERSION = '1.0.2';
 
 const APP = {
   session: null,         // {user, role}
@@ -300,9 +300,9 @@ const APP = {
 };
 
 const ROLES = {
-  admin:   { label:'Администратор', canManageCabinets:true,  canManageUsers:true,  canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:true,  canManageHelp:true  },
-  manager: { label:'Модератор',     canManageCabinets:false, canManageUsers:false, canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:false, canManageHelp:false },
-  viewer:  { label:'Гость (read-only)', canManageCabinets:false, canManageUsers:false, canManagePools:false, canManageEmployees:false, canRefresh:true, canViewAudit:false, canManageHelp:false },
+  admin:   { label:'Администратор', canManageCabinets:true,  canManageUsers:true,  canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:true,  canViewUsers:true, canManageHelp:true  },
+  manager: { label:'Модератор',     canManageCabinets:false, canManageUsers:true,  canManagePools:true, canManageEmployees:true, canRefresh:true, canViewAudit:false, canViewUsers:true, canManageHelp:false },
+  viewer:  { label:'Гость (read-only)', canManageCabinets:false, canManageUsers:false, canManagePools:false, canManageEmployees:false, canRefresh:true, canViewAudit:false, canViewUsers:true, canManageHelp:false },
 };
 
 /* ----------------------------- утилиты ----------------------------- */
@@ -426,6 +426,26 @@ async function apiDeleteUser(id){
   const r = await fetch('/api/users/'+id,{method:'DELETE',headers:authHeaders()});
   if(!r.ok) throw new Error(await r.text());
   return true;
+}
+async function apiGetCfgTemplates(){
+  const r = await fetch('/api/configs/templates',{headers:authHeaders()});
+  if(!r.ok) throw new Error('Не удалось загрузить шаблоны конфигов');
+  return await r.json();
+}
+async function apiSaveCfgTemplate(tpl){
+  const r = await fetch('/api/configs/templates',{method:'POST',headers:authHeaders(),body:JSON.stringify(tpl)});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiDeleteCfgTemplate(id){
+  const r = await fetch('/api/configs/templates/'+encodeURIComponent(id),{method:'DELETE',headers:authHeaders()});
+  if(!r.ok) throw new Error(await r.text());
+  return true;
+}
+async function apiSaveCfgFile(mac, content){
+  const r = await fetch('/api/configs/save',{method:'POST',headers:authHeaders(),body:JSON.stringify({mac, content})});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
 }
 async function apiMangoUsers(cabinetId){
   const r = await fetch('/api/mango/users?cabinet='+encodeURIComponent(cabinetId),{headers:authHeaders()});
@@ -623,6 +643,7 @@ const VIEWS = [
   {id:'numbers',   label:'Номера ВАТС',     ic:'☎'},
   {id:'schemes',   label:'Схемы',           ic:'🔀'},
   {id:'forward',   label:'Переадресации',   ic:'↪'},
+  {id:'configs',   label:'Генератор конфигов', ic:'⚙'},
   {id:'pools',     label:'Пулы номеров',    ic:'▦'},
   {id:'cabinets',  label:'Кабинеты',        ic:'🗂'},
   {id:'users',     label:'Пользователи',    ic:'🛡'},
@@ -631,7 +652,8 @@ const VIEWS = [
 ];
 function viewVisible(v){
   if(v.id==='cabinets' && !(roleCan('canManagePools')||roleCan('canManageCabinets'))) return false;
-  if(v.id==='users'    && !roleCan('canManageUsers')) return false;
+  if(v.id==='configs'  && !roleCan('canManageEmployees')) return false;
+  if(v.id==='users'    && !roleCan('canViewUsers')) return false;
   if(v.id==='audit'    && !roleCan('canViewAudit')) return false;
   return true;
 }
@@ -669,6 +691,7 @@ function renderView(){
     case 'numbers':   renderNumbers(c);   break;
     case 'schemes':   renderSchemes(c);   break;
     case 'forward':   renderForward(c);   break;
+    case 'configs':   renderConfigs(c);   break;
     case 'pools':     renderPools(c);     break;
     case 'cabinets':  renderCabinets(c);  break;
     case 'users':     renderUsers(c);     break;
@@ -1415,15 +1438,20 @@ function groupModal(g){
   const isEdit=!!g;
   const emps=APP.employees.filter(e=>e.cabinetId===tgCab() && !e.isFree);
   const selOps=isEdit&&Array.isArray(g.operators)?g.operators.map(o=>String(o.id)):[];
-  const opsHtml=emps.length?emps.map(e=>'<label class="chk"><input type="checkbox" value="'+esc(e.userId)+'"'+(selOps.indexOf(String(e.userId))>=0?' checked':'')+'"> '+esc(e.name)+' <span class="muted">('+esc(e.extension||'—')+')</span></label>').join(''):('<div class="muted">Нет сотрудников в кабинете.</div>');
+  const opsHtml=emps.length?emps.map(e=>{const hay=((e.name||'')+' '+(e.extension||'')+' '+((e.sips||[]).join(' '))).toLowerCase().trim();return '<label class="chk" data-search="'+esc(hay)+'"><input type="checkbox" value="'+esc(e.userId)+'"'+(selOps.indexOf(String(e.userId))>=0?' checked':'')+'"> '+esc(e.name)+' <span class="muted">('+esc(e.extension||'—')+')</span></label>';}).join(''):('<div class="muted">Нет сотрудников в кабинете.</div>');
   const body='<div class="field"><label>Название *</label><input id="gName" value="'+esc(isEdit?g.name:'')+'"></div>'+
     '<div class="row"><div class="field" style="flex:1"><label>Короткий номер</label><input id="gExt" value="'+esc(isEdit?(g.extension||''):'')+'" inputmode="numeric"></div>'+
     '<div class="field" style="flex:1"><label>Алгоритм распределения</label><select id="gAlg">'+optList(DIAL_GROUP,isEdit?g.dial_alg_group:'5')+'</select></div>'+
     '<div class="field" style="flex:1"><label>Дозвон до сотрудника</label><select id="gAlgU">'+optList(DIAL_USERS,isEdit?g.dial_alg_users:'5')+'</select></div></div>'+
     '<div class="field"><label>Описание</label><input id="gDesc" value="'+esc(isEdit?(g.description||''):'')+'"></div>'+
-    '<div class="field"><label>Операторы группы</label><div class="chk-list" style="max-height:180px;overflow:auto;border:1px solid var(--bd);border-radius:8px;padding:8px">'+opsHtml+'</div></div>'+
+    '<div class="field"><label>Операторы группы</label><input id="gOpSearch" placeholder="Поиск по имени или номеру…" style="margin-bottom:8px;width:100%"><div class="chk-list" id="gOpList" style="max-height:180px;overflow:auto;border:1px solid var(--bd);border-radius:8px;padding:8px">'+opsHtml+'</div></div>'+
     '<div class="row" style="margin-top:14px"><button class="btn" id="gSave">Сохранить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
   openModal((isEdit?'Редактирование группы':'Новая группа'),body);
+  const gSearch=$('#gOpSearch');
+  if(gSearch){ gSearch.oninput=()=>{
+    const q=gSearch.value.trim().toLowerCase();
+    document.querySelectorAll('#gOpList .chk').forEach(l=>{ l.style.display = (!q || (l.getAttribute('data-search')||'').includes(q)) ? '' : 'none'; });
+  }; }
   $('#gSave').onclick=async()=>{
     const name=$('#gName').value.trim();
     if(!name){ toast('Укажите название группы','err'); return; }
@@ -1718,6 +1746,280 @@ async function forwardDelete(n){
   catch(e){ toast('Удалить правило не удалось: '+e.message,'err'); }
 }
 
+/* ---------- Генератор конфигов (автопровижен телефонов) ---------- */
+// Источники авто-заполнения переменных из карточки сотрудника + кабинета.
+// Канонические имена: при выборе сотрудника переменные с такими именами заполняются
+// автоматически; прочие (sip_password, user-defined) — вручную.
+function cfgSipLogin(e){
+  const s = (e && e.sips && e.sips[0]) ? String(e.sips[0]).trim() : '';
+  if(s){
+    const at = s.indexOf('@');
+    if(at > 0) return s.slice(0, at);                // user3995@domain → user3995
+    if(/\D/.test(s)) return s;                       // уже похоже на логин (user3995)
+  }
+  return 'user' + (e && e.extension ? e.extension : '');   // иначе user<доб>
+}
+// SIP-домен: из URI (часть после @), иначе из кабинета.
+function cfgSipDomain(e, cab){
+  const s = (e && e.sips && e.sips[0]) ? String(e.sips[0]).trim() : '';
+  if(s){
+    const at = s.indexOf('@');
+    if(at >= 0 && at < s.length-1) return s.slice(at+1);   // user3995@vpbx...mangosip.ru → vpbx...mangosip.ru
+  }
+  return (cab && cab.domain) || '';
+}
+// Подпись и авто-значение переменной определяются по каноническому имени.
+function cfgVarLabel(name){
+  const n = String(name).toLowerCase();
+  if(['extension','ext','label'].includes(n)) return 'доб. номер';
+  if(['name','display_name','displayname','display'].includes(n)) return 'ФИО (display_name)';
+  if(['sip_login','login','user_name','username','auth_name','authname','sip_user','userid','user_id'].includes(n)) return 'SIP-логин';
+  if(['sip_server','server','domain','registrar'].includes(n)) return 'SIP-домен кабинета';
+  if(n==='sip_password') return 'SIP-пароль (вручную)';
+  return '';
+}
+function cfgVarValue(name, e, cab){
+  const src = cfgGuessSource(name);
+  return src ? cfgFieldBySource(src, e, cab) : '';
+}
+function cfgGuessSource(name){
+  const n = String(name).toLowerCase();
+  if(['extension','ext','label'].includes(n)) return 'extension';
+  if(['name','display_name','displayname','display'].includes(n)) return 'name';
+  if(['sip_login','login','user_name','username','auth_name','authname','sip_user','userid','user_id'].includes(n)) return 'sip_login';
+  if(['sip_server','server','domain','registrar'].includes(n)) return 'sip_server';
+  return '';
+}
+function cfgFieldBySource(src, e, cab){
+  if(!e) return '';
+  switch(src){
+    case 'extension': return e.extension||'';
+    case 'name': return e.name||'';
+    case 'sip_login': return cfgSipLogin(e);
+    case 'sip_server': return cfgSipDomain(e, cab);
+    default: return '';
+  }
+}
+const CFG_VAR_DOCS = [
+  ['extension / label','доб. номер сотрудника'],
+  ['name / display_name','ФИО → display_name'],
+  ['sip_login / auth_name / user_name','SIP-логин (user<доб>)'],
+  ['sip_server / domain','SIP-домен кабинета'],
+  ['sip_password','SIP-пароль — вручную (API Mango его не отдаёт)']
+];
+function cfgDetectVars(content){
+  const set=new Set(); const re=/\{\{\s*([a-zA-Z_]\w*)\s*\}\}/g; let m;
+  while((m=re.exec(content||''))) set.add(m[1]);
+  return [...set];
+}
+function cfgRender(content, vars){
+  return (content||'').replace(/\{\{\s*([a-zA-Z_]\w*)\s*\}\}/g, (mm,name)=>{
+    const v = vars[name];
+    return (v!=null && String(v)!=='') ? String(v) : mm;
+  });
+}
+function cfgReRender(){ const c=$('#content'); if(!c)return; c.innerHTML=''; renderConfigs(c); }
+function renderConfigs(c){
+  if(!roleCan('canManageEmployees')){ c.appendChild(empty('Нет доступа')); return; }
+  if(!APP.cfg) APP.cfg={ templates:[], _loaded:false, edId:'', edName:'', edContent:'', edOpen:false, tplSel:'', tplContent:'', cabId:'', empId:'', empQ:'', vars:{}, mac:'', preview:'' };
+  const st=APP.cfg;
+  const head=el('div','between');
+  head.innerHTML='<div><h3 style="margin:0">Генератор конфигов</h3></div>';
+  c.appendChild(head);
+  c.appendChild(el('div',null,'<div style="height:12px"></div>'));
+  const grid=el('div','grid'); grid.style.gridTemplateColumns='repeat(auto-fit,minmax(360px,1fr))';
+  grid.appendChild(cfgTemplatesPanel(st));
+  grid.appendChild(cfgGeneratePanel(st));
+  c.appendChild(grid);
+  if(!st._loaded) cfgLoadTemplates(st); else cfgRenderTplList(st);
+  if(!APP.employees.length && !APP.loading){ refreshData(false); }
+}
+async function cfgLoadTemplates(st){
+  try{ st.templates=await apiGetCfgTemplates(); }
+  catch(e){ st.templates=[]; toast('Шаблоны не загружены: '+e.message,'err'); }
+  st._loaded=true;
+  cfgRenderTplList(st);
+  cfgRenderTplPick(st);
+}
+function cfgTemplatesPanel(st){
+  const card=el('div','card');
+  card.innerHTML='<h4 style="margin:0 0 8px">Шаблоны</h4>'+
+    '<div id="cfgTplList" class="tbl-wrap" style="margin-bottom:6px"></div>'+
+    '<details id="cfgEditor" '+(st.edOpen?'open':'')+' style="margin-top:4px">'+
+    '<summary class="hint" style="cursor:pointer">'+(st.edId?'Редактор: '+esc(st.edName||''):'Редактор шаблона (создать/править)')+'</summary>'+
+    '<div style="margin-top:8px">'+
+    '<div class="field"><label>Название шаблона</label><input id="cfgTplName" placeholder="Yealink T46U (account.1)" value="'+esc(st.edName||'')+'"></div>'+
+    '<div class="between" style="margin-bottom:6px"><span class="hint mb0">Выделите значение → «Сделать переменную»</span>'+
+    '<button class="btn ghost sm" id="cfgMakeVar" type="button">⟨⟩ Сделать переменную</button></div>'+
+    '<textarea id="cfgTpl" rows="14" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:.8rem">'+esc(st.edContent||'')+'</textarea>'+
+    '<div class="row" style="margin-top:10px"><button class="btn sm" id="cfgTplSave">'+(st.edId?'Сохранить изменения':'Сохранить шаблон')+'</button> '+
+    '<button class="btn ghost sm" id="cfgTplNew">Очистить</button></div>'+
+    '</div></details>'+
+    '<details style="margin-top:10px"><summary class="hint" style="cursor:pointer">Переменные и источники</summary>'+
+    '<table class="hint" style="margin-top:6px"><tbody>'+CFG_VAR_DOCS.map(r=>'<tr><td style="padding:2px 8px 2px 0"><code>{{'+esc(r[0])+'}}</code></td><td>'+esc(r[1])+'</td></tr>').join('')+'</tbody></table></details>';
+  setTimeout(()=>{
+    const ta=$('#cfgTpl'); if(!ta) return;
+    ta.oninput=()=>{ st.edContent=ta.value; };
+    const nm=$('#cfgTplName'); if(nm) nm.oninput=()=>{ st.edName=nm.value; };
+    $('#cfgMakeVar').onclick=()=>{
+      const s=ta.selectionStart, e=ta.selectionEnd, sel=ta.value.slice(s,e).trim();
+      const def=sel.replace(/[^a-zA-Z0-9_]/g,'_').toLowerCase().replace(/^_+|_+$/g,'')||'var';
+      const name=prompt('Имя переменной (латиница, цифры, _):', def);
+      if(!name) return;
+      const n=String(name).trim().replace(/[^a-zA-Z0-9_]/g,'_');
+      if(!/^[a-zA-Z_]/.test(n)){ toast('Имя должно начинаться с буквы или _','err'); return; }
+      ta.value = ta.value.slice(0,s) + '{{'+n+'}}' + ta.value.slice(e);
+      st.edContent=ta.value;
+      ta.focus();
+    };
+    $('#cfgTplSave').onclick=async()=>{
+      const name=nm?nm.value.trim():''; const content=ta.value;
+      if(!name){ toast('Укажите название шаблона','err'); return; }
+      if(!content.trim()){ toast('Шаблон пуст','err'); return; }
+      try{
+        // если st.edId задан — обновляем существующий; иначе создаём новый
+        const saved=await apiSaveCfgTemplate({ id: st.edId||undefined, name, content });
+        toast(st.edId?'Шаблон обновлён':'Шаблон создан','ok');
+        st.edId=saved.id; st.edName=name; st.edContent=content;
+        // если этот шаблон выбран в генерации — обновить там контент тоже
+        if(st.tplSel===saved.id){ st.tplContent=content; cfgRenderVars(st); }
+        await cfgLoadTemplates(st);
+      }catch(e){ toast('Не удалось сохранить: '+e.message,'err'); }
+    };
+    $('#cfgTplNew').onclick=()=>{ st.edId=''; st.edName=''; st.edContent=''; st.edOpen=true; cfgReRender(); };
+  },0);
+  return card;
+}
+function cfgRenderTplList(st){
+  const box=$('#cfgTplList'); if(!box) return;
+  if(!st.templates.length){ box.innerHTML='<div class="muted" style="padding:6px">Шаблонов пока нет.</div>'; return; }
+  box.innerHTML='<table><thead><tr><th>Шаблон</th><th>Перем.</th><th></th></tr></thead><tbody>'+
+    st.templates.map(t=>{const vars=cfgDetectVars(t.content);return '<tr>'+
+      '<td><b>'+esc(t.name)+'</b></td><td class="num">'+vars.length+'</td>'+
+      '<td><button class="btn ghost sm" data-load="'+esc(t.id)+'">Открыть</button> '+
+      '<button class="btn danger sm" data-del="'+esc(t.id)+'">🗑</button></td></tr>';}).join('')+
+    '</tbody></table>';
+  box.querySelectorAll('[data-load]').forEach(b=>b.onclick=()=>cfgSelectTpl(st, b.getAttribute('data-load')));
+  box.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+    const id=b.getAttribute('data-del'); const t=st.templates.find(x=>x.id===id); if(!t)return;
+    if(!confirm('Удалить шаблон «'+t.name+'»?'))return;
+    try{ await apiDeleteCfgTemplate(id); toast('Шаблон удалён','ok'); if(st.tplSel===id){st.tplSel='';st.tplContent='';st.vars={};} if(st.edId===id){st.edId='';st.edName='';st.edContent='';} await cfgLoadTemplates(st); cfgReRender(); }
+    catch(e){ toast('Не удалось удалить: '+e.message,'err'); }
+  });
+}
+function cfgSelectTpl(st, id){
+  // «Открыть» из списка — загрузить в редактор (левая панель)
+  const t=st.templates.find(x=>x.id===id); if(!t)return;
+  st.edId=t.id; st.edName=t.name; st.edContent=t.content; st.edOpen=true;
+  cfgReRender();
+}
+function cfgRenderTplPick(st){
+  const pick=$('#cfgTplPick'); if(!pick) return;
+  if(!st.templates.length){ pick.innerHTML='<option value="">— нет сохранённых шаблонов —</option>'; return; }
+  const opts=[['','— выбрать шаблон —']].concat(st.templates.map(t=>[t.id, t.name+' ('+cfgDetectVars(t.content).length+' перем.)']));
+  pick.innerHTML=optList(opts, st.tplSel);
+}
+function cfgPickGenTpl(st, id){
+  const t=st.templates.find(x=>x.id===id);
+  st.tplSel=id;
+  st.tplContent = t ? t.content : '';
+  st.vars={};
+  cfgRenderVars(st);
+}
+function cfgRenderEmpList(st){
+  const box=$('#cfgEmpList'); if(!box) return;
+  if(!st.cabId){ box.innerHTML='<div class="muted" style="padding:4px">Выберите кабинет выше.</div>'; return; }
+  if(!APP.employees.length){ box.innerHTML='<div class="muted" style="padding:4px">Сотрудники ещё не загружены'+(APP.loading?'…':' — нажмите «Обновить» в тулбаре')+'.</div>'; return; }
+  const all = APP.employees.filter(e=>e.cabinetId===st.cabId && !e.isFree);
+  if(!all.length){ box.innerHTML='<div class="muted" style="padding:4px">В этом кабинете нет сотрудников.</div>'; return; }
+  const q=(st.empQ||'').trim().toLowerCase();
+  const list = q ? all.filter(e=>((e.name||'')+' '+(e.extension||'')+' '+((e.sips||[]).join(' '))).toLowerCase().includes(q)) : all;
+  if(!list.length){ box.innerHTML='<div class="muted" style="padding:4px">Ничего не найдено по «'+esc(st.empQ||'')+'».</div>'; return; }
+  box.innerHTML = list.map(e=>{
+    const sel = String(e.userId)===String(st.empId);
+    return '<div data-uid="'+esc(e.userId)+'" style="padding:5px 8px;cursor:pointer;border-radius:6px;'+(sel?'background:#e8f0fe;font-weight:600':'')+'">'+esc(e.name||'(без имени)')+' <span class="muted">(доб. '+esc(e.extension||'—')+')</span></div>';
+  }).join('');
+  box.querySelectorAll('[data-uid]').forEach(d=>d.onclick=()=>{
+    st.empId=String(d.getAttribute('data-uid'));
+    cfgRenderEmpList(st);
+    cfgFillFromEmp(st);
+  });
+}
+function cfgGeneratePanel(st){
+  const card=el('div','card');
+  const cabs=APP.cabinets||[];
+  card.innerHTML='<h4 style="margin:0 0 8px">Генерация конфига</h4>'+
+    '<div class="field"><label>Кабинет</label><select id="cfgCab">'+optList([['','— Выберите кабинет —']].concat(cabs.map(c=>[c.id,c.name])), st.cabId)+'</select></div>'+
+    '<div class="field"><label>Шаблон</label><select id="cfgTplPick"></select></div>'+
+    '<div class="field"><label>Сотрудник (доб. → автозаполнение)</label><input id="cfgEmpSearch" placeholder="Поиск: ФИО или доб. номер…" value="'+esc(st.empQ||'')+'"><div id="cfgEmpList" style="max-height:180px;overflow:auto;border:1px solid var(--bd);border-radius:8px;margin-top:6px;padding:2px"></div></div>'+
+    '<div class="field"><label>MAC-адрес телефона *</label><input id="cfgMac" placeholder="0015651234AB" value="'+esc(st.mac)+'" style="font-family:ui-monospace,Consolas,monospace"></div>'+
+    '<div id="cfgVars"></div>'+
+    '<div class="row" style="margin-top:8px"><button class="btn sm" id="cfgGen">Сгенерировать</button></div>'+
+    '<div class="field" style="margin-top:10px"><label>Превью конфига</label><textarea id="cfgPreview" rows="14" readonly style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:.8rem">'+esc(st.preview)+'</textarea></div>'+
+    '<div class="row" style="margin-top:8px"><button class="btn" id="cfgSave">💾 Сохранить &lt;MAC&gt;.cfg</button></div>';
+  setTimeout(()=>{
+    const cabSel=$('#cfgCab');
+    if(cabSel){ cabSel.onchange=()=>{ st.cabId=cabSel.value; st.empId=''; st.empQ=''; cfgReRender(); }; }
+    const pick=$('#cfgTplPick');
+    if(pick){ pick.onchange=()=>{ cfgPickGenTpl(st, pick.value); }; }
+    const es=$('#cfgEmpSearch'); if(es){ es.oninput=()=>{ st.empQ=es.value; cfgRenderEmpList(st); }; }
+    const macI=$('#cfgMac'); if(macI) macI.oninput=()=>{ st.mac=macI.value; };
+    cfgRenderTplPick(st);
+    cfgRenderEmpList(st);
+    cfgRenderVars(st);
+    $('#cfgGen').onclick=()=>cfgGenerate(st);
+    $('#cfgSave').onclick=()=>cfgSave(st);
+  },0);
+  return card;
+}
+function cfgRenderVars(st){
+  const box=$('#cfgVars'); if(!box)return;
+  const vars=cfgDetectVars(st.tplContent);
+  if(!vars.length){ box.innerHTML='<div class="hint mb0" style="margin-top:6px">'+(st.tplContent?'В шаблоне нет переменных {{...}}.':'Выберите шаблон выше — появятся поля переменных.')+'</div>'; return; }
+  const e=cfgCurEmp(st), cab=cfgCurCab(st);
+  box.innerHTML='<span class="hint mb0" style="margin-top:8px;display:block">Переменные шаблона ('+vars.length+')</span>'+
+    vars.map(n=>{
+      const v=cfgVarValue(n,e,cab);
+      if(v && !st.vars[n]) st.vars[n]=v;     // авто-подстановка по каноническому имени (не перетирает введённое)
+      const val=st.vars[n]!=null?st.vars[n]:'';
+      const lbl=cfgVarLabel(n);
+      return '<div class="field" style="margin:6px 0"><label>'+(lbl?'<span>'+esc(lbl)+'</span> · ':'')+'<code>{{'+esc(n)+'}}</code></label>'+
+        '<input data-var="'+esc(n)+'" value="'+esc(val)+'"'+(n==='sip_password'?' type="password"':'')+'></div>';
+    }).join('');
+  box.querySelectorAll('[data-var]').forEach(inp=>{ inp.oninput=()=>{ st.vars[inp.getAttribute('data-var')]=inp.value; }; });
+}
+function cfgCurEmp(st){ return APP.employees.find(e=>String(e.userId)===String(st.empId) && !e.isFree) || null; }
+function cfgCurCab(st){ return (APP.cabinets||[]).find(c=>c.id===st.cabId) || null; }
+function cfgFillFromEmp(st){
+  const e=cfgCurEmp(st); if(!e){ toast('Выберите сотрудника','err'); return; }
+  const cab=cfgCurCab(st);
+  const vars=cfgDetectVars(st.tplContent);
+  if(!vars.length){ toast('Сначала выберите шаблон','err'); return; }
+  let filled=0;
+  for(const n of vars){ const v=cfgVarValue(n,e,cab); if(v){ st.vars[n]=v; filled++; } }
+  cfgRenderVars(st);
+  toast('Заполнено из сотрудника: '+filled+' из '+vars.length+' (остальные — вручную)','ok');
+}
+function cfgGenerate(st){
+  const vars=cfgDetectVars(st.tplContent);
+  if(!vars.length){ toast('В шаблоне нет переменных','err'); return; }
+  const missing=vars.filter(n=>!st.vars[n] || String(st.vars[n]).trim()==='');
+  if(missing.length){ toast('Не заполнены: '+missing.join(', '),'err'); return; }
+  st.preview=cfgRender(st.tplContent, st.vars);
+  const pv=$('#cfgPreview'); if(pv) pv.value=st.preview;
+  toast('Конфиг сгенерирован','ok');
+}
+async function cfgSave(st){
+  if(!st.preview){ toast('Сначала сгенерируйте конфиг','err'); return; }
+  const mac=(st.mac||'').replace(/[^0-9A-Fa-f]/g,'');   // регистр сохраняется как введено
+  if(!/^[0-9A-Fa-f]{12}$/.test(mac)){ toast('MAC должен содержать 12 hex-символов','err'); return; }
+  if(/\{\{[^}]+\}\}/.test(st.preview)){ toast('В конфиге остались незаполненные переменные','err'); return; }
+  try{
+    const r=await apiSaveCfgFile(mac, st.preview);
+    toast('Сохранён '+r.file+' → '+(r.path||'/data/tftp'),'ok');
+  }catch(e){ toast('Не удалось сохранить: '+e.message,'err'); }
+}
+
 /* ---------- Пулы номеров (с раскрытием скрытых) ---------- */
 function renderPools(c){
   const rows=[]; let totalTaken=0, totalFree=0;
@@ -1907,35 +2209,52 @@ async function deleteCabinet(id){
 }
 
 /* ---------- Пользователи (RBAC) ---------- */
+function canManageUserRow(u){
+  if(!roleCan('canManageUsers')) return false;                 // гость — не управляет
+  if(APP.session.role==='admin') return true;
+  return u.role==='manager' || u.role==='viewer';              // модератор — только модераторы и гости
+}
 function renderUsers(c){
-  if(!roleCan('canManageUsers')){c.appendChild(empty('Нет доступа'));return;}
+  if(!roleCan('canViewUsers')){c.appendChild(empty('Нет доступа'));return;}
   const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Пользователи приложения</h3></div>';
-  head.appendChild(btn('＋ Добавить','ghost sm',()=>userModal()));
+  const sub = APP.session.role==='viewer' ? '<p class="hint mb0">Видны только вы.</p>'
+            : APP.session.role==='manager' ? '<p class="hint mb0">Видны модераторы и гости.</p>' : '';
+  head.innerHTML='<div><h3 style="margin:0">Пользователи приложения</h3>'+sub+'</div>';
+  const acts=el('div','row');
+  acts.appendChild(btn('🔑 Сменить свой пароль','ghost sm',()=>changeOwnPassModal()));
+  if(roleCan('canManageUsers')) acts.appendChild(btn('＋ Добавить','ghost sm',()=>userModal()));
+  head.appendChild(acts);
   c.appendChild(head); c.appendChild(el('div',null,'<div style="height:14px"></div>'));
   apiGetUsers().then(users=>{
     const t=el('div','tbl-wrap');
     t.innerHTML='<table><thead><tr><th>Логин</th><th>Имя</th><th>Роль</th><th></th></tr></thead><tbody>'+
-      users.map(u=>`<tr>
-        <td><span class="mono">${esc(u.user)}</span></td>
-        <td>${esc(u.name||u.user)}</td>
-        <td><span class="badge role">${ROLES[u.role]?ROLES[u.role].label:u.role}</span></td>
-        <td><button class="btn ghost sm" data-edit="${u.id}">✎</button> <button class="btn danger sm" data-del="${u.id}">🗑</button></td>
-      </tr>`).join('')+'</tbody></table>';
+      users.map(u=>{
+        const me = u.user===APP.session.user;
+        const canEdit = canManageUserRow(u);
+        const cell = canEdit
+          ? '<button class="btn ghost sm" data-edit="'+u.id+'">✎</button>'+(me?'':' <button class="btn danger sm" data-del="'+u.id+'">🗑</button>')
+          : '<span class="muted">—</span>';
+        return '<tr><td><span class="mono">'+esc(u.user)+'</span></td>'+
+          '<td>'+esc(u.name||u.user)+(me?' <span class="muted">(вы)</span>':'')+'</td>'+
+          '<td><span class="badge role">'+(ROLES[u.role]?ROLES[u.role].label:u.role)+'</span></td>'+
+          '<td>'+cell+'</td></tr>';
+      }).join('')+'</tbody></table>';
     c.appendChild(t);
     t.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>userModal(b.getAttribute('data-edit'),users));
     t.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>deleteUser(b.getAttribute('data-del'),users));
-  });
+  }).catch(e=>toast(e.message,'err'));
 }
 function userModal(id, usersCache){
   const users = usersCache || [];
-  const u = id?users.find(x=>x.id===id):{user:'',name:'',role:'manager',pass:''};
+  const roleKeys = APP.session.role==='admin' ? Object.keys(ROLES) : ['manager','viewer'];
+  const defRole = id ? '' : (APP.session.role==='admin' ? 'manager' : 'viewer');
+  const u = id?users.find(x=>x.id===id):{user:'',name:'',role:defRole,pass:''};
   openModal(id?'Редактировать пользователя':'Новый пользователь',`
     <div class="field"><label>Логин *</label><input id="uUser" value="${esc(u.user)}"></div>
     <div class="field"><label>Имя</label><input id="uName" value="${esc(u.name||'')}"></div>
     <div class="field"><label>Роль *</label>
       <select id="uRole" class="sel" style="width:100%">
-        ${Object.keys(ROLES).map(r=>`<option value="${r}" ${u.role===r?'selected':''}>${ROLES[r].label}</option>`).join('')}
+        ${roleKeys.map(r=>`<option value="${r}" ${u.role===r?'selected':''}>${ROLES[r].label}</option>`).join('')}
       </select>
     </div>
     <div class="field"><label>Пароль ${id?'(оставьте пустым — не менять)':'*'}</label><input id="uPass" type="password" placeholder="••••••"></div>
@@ -1953,6 +2272,26 @@ async function deleteUser(id, usersCache){
   if(u.user===APP.session.user){toast('Нельзя удалить себя','err');return;}
   if(!confirm('Удалить пользователя «'+u.user+'»?'))return;
   try{await apiDeleteUser(id); toast('Удалён','ok'); renderView();}catch(e){toast(e.message,'err');}
+}
+function changeOwnPassModal(){
+  openModal('Смена своего пароля',`
+    <div class="field"><label>Текущий пароль *</label><input id="cpOld" type="password" placeholder="••••••" autocomplete="current-password"></div>
+    <div class="field"><label>Новый пароль *</label><input id="cpNew" type="password" placeholder="••••••" autocomplete="new-password"></div>
+    <div class="field"><label>Повторите новый *</label><input id="cpNew2" type="password" placeholder="••••••" autocomplete="new-password"></div>
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="cpSave">Сохранить</button></div>`);
+  $('#cpSave').onclick=async()=>{
+    const old=$('#cpOld').value, nw=$('#cpNew').value, nw2=$('#cpNew2').value;
+    if(!old||!nw){toast('Заполните все поля','err');return;}
+    if(nw.length<4){toast('Новый пароль слишком короткий (мин. 4)','err');return;}
+    if(nw!==nw2){toast('Новые пароли не совпадают','err');return;}
+    try{await apiChangeOwnPass(old,nw); closeModal(); toast('Пароль изменён','ok');}
+    catch(e){toast(e.message,'err');}
+  };
+}
+async function apiChangeOwnPass(oldPass,newPass){
+  const r=await fetch('/api/me/password',{method:'POST',headers:authHeaders(),body:JSON.stringify({oldPass,newPass})});
+  if(!r.ok) throw new Error(await r.text());
+  return true;
 }
 
 /* ---------- Журнал аудита (admin) ---------- */
