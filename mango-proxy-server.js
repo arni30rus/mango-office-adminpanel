@@ -314,6 +314,13 @@ function distinctAuditValues(rows, key) {
  * По MAC оставляем самую свежую запись (последний IP и дату обращения). */
 const MONTHS = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };
 function syslogToDate(header) {
+  if (!header) return null;
+  // ISO 8601: "2026-12-09T11:09:04.725939+04:00" — rsyslog по умолчанию пишет так;
+  // Node разбирает этот формат напрямую (со смещением часового пояса).
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(header)) {
+    const d = new Date(header);
+    return isNaN(d.getTime()) ? null : d;
+  }
   // header вида "Dec  8 10:23:45" (год в syslog нет — подставляем текущий,
   // откатываясь на прошлый год, если месяц «новее» текущего — лог может быть
   // за конец декабря, а сейчас январь)
@@ -336,9 +343,12 @@ function writeTftpIpsCache(cache) {
   fs.writeFileSync(tmp, JSON.stringify(cache, null, 2), 'utf8');
   fs.renameSync(tmp, TFTP_IPS_FILE);
 }
-// Извлекаем «номер» из файла конфига телефона: account.1.label (основной),
-// запас — account.1.user_name / account.1.auth_name (часто там добавочный/SIP-логин).
-function readPhoneLabel(mac) {
+// Из конфига телефона (<mac>.cfg) берём «номер» (account.1.label → user_name → auth_name)
+// и SIP-сервер (account.1.sip_server_host / sip_server.1.address / .domain). sipHost отдаём
+// фронту как есть (нижний регистр, без порта): кабинет фронт определяет отдельно — по
+// SIP-колонке сотрудников (домен после @ в e.sips[0] → кабинет). Возвращает {number, sipHost}
+// или null, если файла конфига нет (телефон настроен вручную).
+function readPhoneInfo(mac) {
   const file = path.join(TFTP_DIR, mac + '.cfg');
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return null; }   // файла нет → вручную
@@ -348,40 +358,106 @@ function readPhoneLabel(mac) {
     if (!m) return '';
     return m[1].replace(/^["']|["']$/g, '').trim();
   };
-  return pick('account\\.1\\.label') || pick('account\\.1\\.user_name') || pick('account\\.1\\.auth_name') || '';
+  const number = pick('account\\.1\\.label') || pick('account\\.1\\.user_name') || pick('account\\.1\\.auth_name') || '';
+  const sipHost = (pick('account\\.1\\.sip_server_host')
+    || pick('account\\.1\\.sip_server\\.1\\.address')
+    || pick('account\\.1\\.sip_server\\.1\\.domain')
+    || '').toLowerCase().replace(/:\d+$/, '').trim();
+  return { number, sipHost };
 }
-function parseTftpLog() {
+// Телефон (Yealink) запрашивает конфиг именно в нижнем регистре: <mac>.cfg.
+// Поэтому регулярка ловит только lowercase-12-hex — это заодно отсекает y000000000000.cfg
+// (общий конфиг Yealink), SEP<MAC>.xml.cnf (Cisco) и прочие не-MAC запросы.
+// Лог читаем только за последние 3 недели (автопровижн раз в 2 недели — запас в неделю);
+// для одинакового MAC оставляем САМУЮ СВЕЖУЮ запись (последний IP и дату). Дубликаты по
+// номеру в разных кабинетах не схлопываются: это разные телефоны (разные MAC) → разные строки,
+// а колонку «Кабинет» фронт достраивает по SIP-домену (домен после @ в e.sips[0] сотрудника).
+const IPS_MAX_AGE_MS = 21 * 86400000; // 3 недели
+function tftpLogExists() { try { fs.statSync(TFTP_LOG); return true; } catch (e) { return false; } }
+function parseTftpLogItems() {
   let raw;
-  let logPresent = true;
   try { raw = fs.readFileSync(TFTP_LOG, 'utf8'); }
-  catch (e) { logPresent = false; }
-  if (!logPresent) {
-    const c = readTftpIpsCache();
-    return { items: c.items || [], refreshedAt: c.refreshedAt, logPath: TFTP_LOG, logPresent: false, tftpDir: TFTP_DIR };
-  }
-  const macRe = /\b([0-9A-Fa-f]{12})\.cfg\b/;            // ровно 12 hex — отсекает y00…cfg, SEP*.xml и т.п.
+  catch (e) { return null; }                              // лог недоступен
+  const macRe = /\b([0-9a-f]{12})\.cfg\b/;               // ровно 12 hex, нижний регистр
   const ipRe = /\b(\d{1,3}(?:\.\d{1,3}){3})\b/;
-  const tsRe = /^(\w{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2})/;
+  const tsRe = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)|\w{3}\s+\d{1,2}\s+\d{1,2}:\d{2}:\d{2})/;
+  const cutoff = Date.now() - IPS_MAX_AGE_MS;
   const byMac = new Map();                               // mac -> { mac, ip, date, dateMs }
   for (const line of raw.split(/\r?\n/)) {
     const fm = macRe.exec(line);
-    if (!fm) continue;                                   // не MAC.cfg — пропускаем
+    if (!fm) continue;                                   // не <mac>.cfg — пропускаем
     const ip = (ipRe.exec(line) || [])[1];
-    if (!ip) continue;                                   // IP в строке нет (малоинтересно)
-    const mac = fm[1];
+    if (!ip) continue;                                   // IP в строке нет
+    const mac = fm[1];                                   // уже lowercase
     const d = syslogToDate((tsRe.exec(line) || [])[1] || '');
-    const dateMs = d ? d.getTime() : Date.now();
+    if (!d) continue;                                    // без даты актуальность не оценить — пропускаем
+    const dateMs = d.getTime();
+    if (dateMs < cutoff) continue;                       // старше 3 недель — игнорируем
     const cur = byMac.get(mac);
-    if (!cur || dateMs >= cur.dateMs) {
-      byMac.set(mac, { mac, ip, date: d ? d.toISOString() : new Date().toISOString(), dateMs });
+    if (!cur || dateMs >= cur.dateMs) {                  // для MAC оставляем самый свежий запрос
+      byMac.set(mac, { mac, ip, date: d.toISOString(), dateMs });
     }
   }
-  const items = [...byMac.values()]
-    .map(r => ({ mac: r.mac, ip: r.ip, number: readPhoneLabel(r.mac) || '', date: r.date }))
+  return [...byMac.values()]
+    .map(r => {
+      const info = readPhoneInfo(r.mac) || { number: '', sipHost: '' };
+      return { mac: r.mac, ip: r.ip, number: info.number || '', sipHost: info.sipHost || '', date: r.date };
+    })
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));   // свежие сверху
-  const cache = { items, refreshedAt: new Date().toISOString() };
-  try { writeTftpIpsCache(cache); } catch (e) { /* каталог приложения недоступен для записи — не致命, вернём как есть */ }
-  return { items, refreshedAt: cache.refreshedAt, logPath: TFTP_LOG, logPresent: true, tftpDir: TFTP_DIR };
+}
+// Снимок таблицы для фронта: читаем JSON-кеш (мгновенно, лог не трогаем). Если кеш пуст
+// и TFTP-лог доступен — автоматически парсим лог один раз, чтобы таблица была видна сразу
+// при первом входе в раздел, без нажатия «Обновить».
+function getIpsSnapshot() {
+  const logPresent = tftpLogExists();
+  const c = readTftpIpsCache();
+  let items = Array.isArray(c.items) ? c.items : [];
+  let refreshedAt = c.refreshedAt || null;
+  if (!items.length && logPresent) {
+    const fresh = parseTftpLogItems();
+    if (fresh && fresh.length) {
+      items = fresh;
+      refreshedAt = new Date().toISOString();
+      try { writeTftpIpsCache({ items, refreshedAt }); } catch (e) {}
+    }
+  }
+  return { items, refreshedAt, logPath: TFTP_LOG, logPresent, tftpDir: TFTP_DIR };
+}
+// Полностью перечитать TFTP-лог и пересобрать JSON (replace). = «↻ Обновить».
+function refreshIpsCache() {
+  const items = parseTftpLogItems() || [];
+  const refreshedAt = new Date().toISOString();
+  try { writeTftpIpsCache({ items, refreshedAt }); } catch (e) {}
+  return { items, refreshedAt, logPath: TFTP_LOG, logPresent: tftpLogExists(), tftpDir: TFTP_DIR };
+}
+// Удалить одну запись по MAC (регистр приводим к нижнему).
+function deleteIpsEntry(mac) {
+  const c = readTftpIpsCache();
+  const items = (Array.isArray(c.items) ? c.items : []).filter(r => String(r.mac).toLowerCase() !== String(mac).toLowerCase());
+  const refreshedAt = c.refreshedAt || new Date().toISOString();
+  try { writeTftpIpsCache({ items, refreshedAt }); } catch (e) {}
+  return { items, refreshedAt, logPath: TFTP_LOG, logPresent: tftpLogExists(), tftpDir: TFTP_DIR };
+}
+// Очистка таблицы: {all:true} — полностью стереть JSON (таблица пустеет, как «Очистить всё» в Журнале);
+// {olderThanMonths:N} — удалить записи старше N месяцев. Возвращает {items, removed, kept, ...}.
+function clearIpsCache(body) {
+  const c = readTftpIpsCache();
+  let items = Array.isArray(c.items) ? c.items : [];
+  let removed = 0;
+  if (body && body.all === true) {
+    removed = items.length;
+    items = [];
+  } else {
+    const months = parseInt(body && body.olderThanMonths);
+    if (![1, 3, 6, 12].includes(months)) return null;    // невалидный запрос
+    const cutoff = Date.now() - months * 30 * 86400000;
+    const before = items.length;
+    items = items.filter(r => { const t = new Date(r.date).getTime(); return !isFinite(t) || t >= cutoff; });
+    removed = before - items.length;
+  }
+  const refreshedAt = c.refreshedAt || new Date().toISOString();
+  try { writeTftpIpsCache({ items, refreshedAt }); } catch (e) {}
+  return { items, refreshedAt, removed, kept: items.length, logPath: TFTP_LOG, logPresent: tftpLogExists(), tftpDir: TFTP_DIR };
 }
 
 /* ----------------------------- Mango API ----------------------------- */
@@ -711,8 +787,8 @@ async function apiRoute(req, res, parsed) {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
     let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
-    const macRaw = String(body.mac || '').replace(/[^0-9A-Fa-f]/g, '');   // регистр сохраняется как введено
-    if (!/^[0-9A-Fa-f]{12}$/.test(macRaw)) return sendText(res, 400, 'MAC должен содержать 12 hex-символов (например 0015651234AB)');
+    const macRaw = String(body.mac || '').replace(/[^0-9A-Fa-f]/g, '').toLowerCase();   // Yealink → нижний регистр
+    if (!/^[0-9a-f]{12}$/.test(macRaw)) return sendText(res, 400, 'MAC должен содержать 12 hex-символов (например 0015651234ab)');
     const content = String(body.content || '');
     if (!content) return sendText(res, 400, 'Конфиг пуст');
     // Каталог TFTP_DIR должен существовать заранее (создавать не нужно). Просто пишем файл.
@@ -723,11 +799,41 @@ async function apiRoute(req, res, parsed) {
     return send(res, 200, { ok: true, file: macRaw + '.cfg', path: file });
   }
 
-  // IP-адреса телефонов: разбор лога tftpd-hpa -> таблица {mac, ip, number, date}.
+  // IP-адреса телефонов: таблица {mac, ip, number, date} из JSON-кеша (мгновенно).
+  // Если кеш пуст и TFTP-лог доступен — парсим лог один раз при первом обращении,
+  // чтобы таблица была видна сразу при входе в раздел (без кнопки «Обновить»).
   // Доступен любому авторизованному пользователю (статусная информация, как дашборд).
   if (p === '/api/ips' && method === 'GET') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
-    return send(res, 200, parseTftpLog());
+    return send(res, 200, getIpsSnapshot());
+  }
+  // IP: перечитать TFTP-лог и полностью пересобрать таблицу (replace). Любой авторизованный.
+  if (p === '/api/ips/refresh' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    logAudit(s, 'ips.refresh', {}, req);
+    return send(res, 200, refreshIpsCache());
+  }
+  // IP: удалить одну запись по MAC. Только администратор/модератор.
+  if (p === '/api/ips/delete' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const mac = String((body && body.mac) || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{12}$/.test(mac)) return sendText(res, 400, 'Неверный MAC');
+    const snap = deleteIpsEntry(mac);
+    logAudit(s, 'ips.delete', { mac }, req);
+    return send(res, 200, snap);
+  }
+  // IP: очистка таблицы. {all:true} — полностью стереть JSON; {olderThanMonths:N} — удалить старые.
+  // Только администратор/модератор. Зеркалит /api/audit/clear (формат кнопок — как в Журнале).
+  if (p === '/api/ips/clear' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const snap = clearIpsCache(body);
+    if (!snap) return sendText(res, 400, 'Укажите olderThanMonths: 1|3|6|12 или all:true');
+    logAudit(s, body && body.all === true ? 'ips.clear.all' : 'ips.clear', { removed: snap.removed, kept: snap.kept }, req);
+    return send(res, 200, snap);
   }
 
   // аудит: чтение (admin)

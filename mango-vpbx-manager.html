@@ -452,6 +452,21 @@ async function apiGetIps(){
   if(!r.ok) throw new Error(await r.text());
   return await r.json();
 }
+async function apiIpsRefresh(){
+  const r = await fetch('/api/ips/refresh',{method:'POST',headers:authHeaders()});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiIpsDelete(mac){
+  const r = await fetch('/api/ips/delete',{method:'POST',headers:authHeaders(),body:JSON.stringify({mac})});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+async function apiIpsClear(body){
+  const r = await fetch('/api/ips/clear',{method:'POST',headers:authHeaders(),body:JSON.stringify(body)});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
 async function apiMangoUsers(cabinetId){
   const r = await fetch('/api/mango/users?cabinet='+encodeURIComponent(cabinetId),{headers:authHeaders()});
   if(!r.ok) throw new Error('Mango: '+ (await r.text()));
@@ -1330,7 +1345,7 @@ async function deleteEmployee(emp){
    CRUD-запросы — через apiMangoCall, логируются прокси; после мутации кеш инвалидируется.
    Поиск — единый с разделом Сотрудники: .search (🔍 + ✕), debounce 350мс + Enter.
    ========================================================================= */
-APP.tgPage   = APP.tgPage   || {groups:1, numbers:1, schemes:1, forward:1};
+APP.tgPage   = APP.tgPage   || {groups:1, numbers:1, schemes:1, forward:1, ips:1};
 APP.tgQ      = APP.tgQ      || {groups:'', numbers:'', schemes:'', forward:''};
 APP.tgStatus = APP.tgStatus || {forward:'all'};
 APP.tgSize   = APP.tgSize   || 20;
@@ -1373,6 +1388,7 @@ function tgSearchBox(placeholder, qKey, onSearch){
 function tgPager(total, key, onChange){
   const ps=APP.tgSize;
   const pages=Math.max(1, Math.ceil(total/ps));
+  if(APP.tgPage[key]==null) APP.tgPage[key]=1;           // ключ не инициализирован — первая страница
   if(APP.tgPage[key]>pages) APP.tgPage[key]=pages;
   if(APP.tgPage[key]<1) APP.tgPage[key]=1;
   const p=APP.tgPage[key], start=(p-1)*ps;
@@ -1783,9 +1799,23 @@ function ipsRel(iso){
   if(s<2592000) return Math.floor(s/86400)+' дн назад';
   return Math.floor(s/2592000)+' мес назад';
 }
+// Карта «SIP-домен → имя кабинета» по SIP-колонке сотрудников: e.sips[0] имеет вид
+// "user2995@domain.mangosip.ru" — берём часть после @ (нижний регистр) → кабинет сотрудника.
+// Используется в IP-таблице: sipHost из конфига телефона сопоставляется с этим доменом.
+function ipsCabinetMap(){
+  const m={};
+  (APP.employees||[]).forEach(e=>{
+    const cab=e.cabinetName||''; if(!cab) return;
+    (e.sips||[]).forEach(s=>{
+      const str=String(s||'').trim(); const at=str.indexOf('@');
+      if(at>=0 && at<str.length-1){ const d=str.slice(at+1).toLowerCase().trim(); if(d) m[d]=cab; }
+    });
+  });
+  return m;
+}
 function renderIPs(c){
-  tgHead(c,'IP-адреса','Клик по IP копирует адрес в буфер. Если конфига нет — телефон настроен вручную.');
-  if(!APP.ips) APP.ips={f:'all', data:null};
+  tgHead(c,'IP-адреса','Клик по IP копирует адрес в буфер. Если номера нет — телефон настроен вручную.');
+  if(!APP.ips) APP.ips={f:'all', data:null, sort:{by:'date', dir:'desc'}};
   const st=APP.ips;
   const tools=el('div','toolbar');
   tools.appendChild(tgSearchBox('Поиск: MAC, IP, номер…', 'ips', renderIPsList));
@@ -1801,11 +1831,11 @@ function renderIPs(c){
     if(st.f==='with') rows=rows.filter(r=>r.number);
     else if(st.f==='without') rows=rows.filter(r=>!r.number);
     const q=(APP.tgQ.ips||'').trim().toLowerCase();
-    if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')).toLowerCase().includes(q));
+    if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')+' '+(r.cabinet||'')).toLowerCase().includes(q));
     if(!rows.length){ toast('Нет данных для экспорта','err'); return; }
-    const head=['Номер','MAC','IP','Дата запроса'];
+    const head=['Номер','MAC','IP','Дата','Кабинет'];
     const lines=[head.join(';')].concat(rows.map(r=>{
-      const cells=[r.number||'', r.mac||'', r.ip||'', r.date?new Date(r.date).toLocaleString('ru-RU'):''];
+      const cells=[r.number||'', r.mac||'', r.ip||'', r.date?new Date(r.date).toLocaleString('ru-RU'):'', r.cabinet||''];
       return cells.map(csvCell).join(';');
     }));
     const blob=new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'});
@@ -1815,46 +1845,130 @@ function renderIPs(c){
   });
   tools.appendChild(csvB);
   const rb=el('button','btn ghost sm','↻ Обновить');
-  rb.onclick=()=>{st.data=null;APP.tgPage.ips=1;renderIPsList();};
+  rb.title='Перечитать TFTP-лог и пересобрать таблицу';
+  rb.onclick=()=>refreshIps();
   tools.appendChild(rb);
   c.appendChild(tools);
   const res=el('div'); res.id='ipsRes'; c.appendChild(res);
+  // Для колонки «Кабинет» нужна SIP-колонка сотрудников: если сотрудники ещё не загружены —
+  // подтягиваем в фоне (после загрузки refreshData() перерисует раздел, кабинеты заполнятся).
+  if(!APP.employees.length && !APP.loading){ refreshData(false); }
   renderIPsList();
 }
 async function renderIPsList(){
   const res=document.getElementById('ipsRes'); if(!res)return;
   const st=APP.ips;
   if(!st.data){
-    res.innerHTML=''; const ld=tgLoadingEl(res,'Чтение лога TFTP…');
+    res.innerHTML=''; const ld=tgLoadingEl(res,'Загрузка таблицы IP…');
     try{ st.data=await apiGetIps(); }
     catch(e){ ld.remove(); res.appendChild(empty('Ошибка: '+e.message)); return; }
   }
   const d=st.data;
   const items=Array.isArray(d.items)?d.items:[];
+  // Колонку «Кабинет» достраиваем на фронте: sipHost из конфига телефона → домен из SIP-колонки
+  // сотрудников (домен после @ в e.sips[0]). Совпадения нет — кабинет пуст (телефон без SIP-сервера
+  // в конфиге или сотрудник с таким доменом не загружен).
+  const cabMap=ipsCabinetMap();
+  items.forEach(r=>{ r.cabinet = cabMap[String(r.sipHost||'').toLowerCase().trim()] || ''; });
   let rows=items;
   if(st.f==='with') rows=rows.filter(r=>r.number);
   else if(st.f==='without') rows=rows.filter(r=>!r.number);
   const q=(APP.tgQ.ips||'').trim().toLowerCase();
-  if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')).toLowerCase().includes(q));
+  if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')+' '+(r.cabinet||'')).toLowerCase().includes(q));
+  // Сортировка: по умолчанию дата ↓ (как отдаёт бэкенд). Клик по «Номер»/«Дата» переключает.
+  const s=st.sort||{by:'date',dir:'desc'};
+  rows=[...rows].sort((a,b)=>{
+    if(s.by==='number'){
+      const c=(a.number||'').localeCompare(b.number||'', 'ru', {numeric:true});
+      return s.dir==='asc'?c:-c;
+    }
+    const ta=a.date?new Date(a.date).getTime():0, tb=b.date?new Date(b.date).getTime():0;
+    return s.dir==='asc'?(ta-tb):(tb-ta);
+  });
   const total=items.length, withN=items.filter(r=>r.number).length, withoutN=total-withN;
   res.innerHTML='';
-  res.appendChild(tgTotals('<b>Телефонов: '+total+'</b> · с номером: '+withN+' · без номера: '+withoutN+(d.refreshedAt?(' <span class="muted">· лог обновлён: '+esc(new Date(d.refreshedAt).toLocaleString('ru-RU'))+'</span>'):'')));
+  // Строка-итог и кнопки очистки JSON — в одном ряду (как в Журнале): статистика слева,
+  // кнопки справа. Кнопки очистки — только для администратора/модератора.
+  const statsHtml='<b>Телефонов: '+total+'</b> · с номером: '+withN+' · без номера: '+withoutN+(d.refreshedAt?(' <span class="muted">· обновлено: '+esc(new Date(d.refreshedAt).toLocaleString('ru-RU'))+'</span>'):'');
+  const tr=el('div','between'); tr.style.marginBottom='8px';
+  tr.appendChild(el('span',null,statsHtml));
+  if(roleCan('canManageEmployees')){
+    const cw=el('div','row');
+    cw.appendChild(btn('Очистить старше 1 мес','danger sm',()=>clearIps(1)));
+    cw.appendChild(btn('Очистить всё','danger sm',()=>clearIpsAll()));
+    tr.appendChild(cw);
+  }
+  res.appendChild(tr);
   if(d.logPresent===false){
     res.appendChild(el('div','card empty','Лог не найден, см. README.'));
   }
   if(!rows.length){ res.appendChild(empty(q||st.f!=='all'?'Ничего не найдено':'Запросы конфигов в логе отсутствуют')); return; }
   const {pager,slice}=tgPager(rows.length,'ips',renderIPsList);
   const list=slice(rows);
+  const canM=roleCan('canManageEmployees');
+  const sortIc=(by)=> (s.by===by ? (s.dir==='asc'?' ▲':' ▼') : '');
+  const thS=(by,label)=>'<th style="cursor:pointer;user-select:none" data-sort="'+by+'">'+label+sortIc(by)+'</th>';
   const t=el('div','tbl-wrap');
-  t.innerHTML='<table><thead><tr><th>Номер</th><th>MAC</th><th>IP</th><th>Дата запроса</th></tr></thead><tbody>'+
+  t.innerHTML='<table><thead><tr>'+thS('number','Номер')+'<th>MAC</th><th>IP</th>'+thS('date','Дата')+'<th>Кабинет</th>'+(canM?'<th></th>':'')+'</tr></thead><tbody>'+
     list.map(r=>{
-      const num=r.number?'<b>'+esc(r.number)+'</b>':'<span class="muted">— вручную</span>';
+      const num=r.number?'<b>'+esc(r.number)+'</b>':'<span class="muted">—</span>';
       const ipBtn='<button class="btn ghost sm" data-ip="'+esc(r.ip||'')+'" style="font-family:ui-monospace,Consolas,monospace">'+esc(r.ip||'—')+'</button>';
       const dt=r.date?('<div>'+esc(new Date(r.date).toLocaleString('ru-RU'))+'</div><span class="muted">'+esc(ipsRel(r.date))+'</span>'):'<span class="muted">—</span>';
-      return '<tr><td>'+num+'</td><td style="font-family:ui-monospace,Consolas,monospace">'+esc(r.mac||'')+'</td><td>'+ipBtn+'</td><td>'+dt+'</td></tr>';
+      const cab=r.cabinet?'<span class="pill">'+esc(r.cabinet)+'</span>':'<span class="muted">—</span>';
+      const act=canM?'<button class="btn danger sm" data-del="'+esc(r.mac||'')+'" title="Удалить запись">🗑</button>':'';
+      return '<tr><td>'+num+'</td><td style="font-family:ui-monospace,Consolas,monospace">'+esc(r.mac||'')+'</td><td>'+ipBtn+'</td><td>'+dt+'</td><td>'+cab+'</td>'+(canM?'<td>'+act+'</td>':'')+'</tr>';
     }).join('')+'</tbody></table>';
   res.appendChild(t); res.appendChild(pager);
   t.querySelectorAll('[data-ip]').forEach(b=>b.onclick=()=>copyText(b.getAttribute('data-ip'),'IP '));
+  t.querySelectorAll('[data-sort]').forEach(th=>th.onclick=()=>{
+    const by=th.getAttribute('data-sort');
+    if(s.by===by) s.dir=s.dir==='asc'?'desc':'asc'; else { s.by=by; s.dir='asc'; }
+    st.sort={by:s.by, dir:s.dir}; APP.tgPage.ips=1; renderIPsList();
+  });
+  if(canM) t.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>deleteIpsRow(b.getAttribute('data-del')));
+}
+// Перечитать TFTP-лог (replace) и показать обновлённую таблицу. = «↻ Обновить».
+async function refreshIps(){
+  const res=document.getElementById('ipsRes'); if(!res)return;
+  const st=APP.ips;
+  res.innerHTML=''; const ld=tgLoadingEl(res,'Чтение лога TFTP…');
+  try{
+    st.data=await apiIpsRefresh();
+    APP.tgPage.ips=1;
+    toast('Таблица пересобрана из лога: '+(st.data.items||[]).length+' тел.','ok');
+    renderIPsList();
+  }catch(e){ ld.remove(); res.appendChild(empty('Ошибка: '+e.message)); }
+}
+// Удалить одну запись по MAC из JSON.
+async function deleteIpsRow(mac){
+  if(!mac) return;
+  if(!confirm('Удалить запись IP-телефона '+mac+'?')) return;
+  try{
+    const snap=await apiIpsDelete(mac);
+    APP.ips.data=snap;
+    toast('Запись удалена','ok');
+    renderIPsList();
+  }catch(e){ toast(e.message,'err'); }
+}
+// Очистить записи старше N месяцев из JSON.
+async function clearIps(months){
+  if(!confirm('Удалить все записи IP-таблицы старше '+months+' мес.? Это необратимо.')) return;
+  try{
+    const r=await apiIpsClear({olderThanMonths:months});
+    APP.ips.data=r;
+    toast('Удалено '+r.removed+', осталось '+r.kept,'ok');
+    renderIPsList();
+  }catch(e){ toast(e.message,'err'); }
+}
+// Полностью очистить JSON (таблица пустеет). Чтобы перечитать TFTP-лог — «↻ Обновить».
+async function clearIpsAll(){
+  if(!confirm('Удалить ВСЕ записи IP-таблицы? Это необратимо. (Чтобы перечитать TFTP-лог — «↻ Обновить».)')) return;
+  try{
+    const r=await apiIpsClear({all:true});
+    APP.ips.data=r;
+    toast('Таблица очищена: удалено '+r.removed,'ok');
+    renderIPsList();
+  }catch(e){ toast(e.message,'err'); }
 }
 
 /* ---------- Генератор конфигов (автопровижен телефонов) ---------- */
@@ -2063,7 +2177,7 @@ function cfgGeneratePanel(st){
     '<div class="field"><label>Кабинет</label><select id="cfgCab">'+optList([['','— Выберите кабинет —']].concat(cabs.map(c=>[c.id,c.name])), st.cabId)+'</select></div>'+
     '<div class="field"><label>Шаблон</label><select id="cfgTplPick"></select></div>'+
     '<div class="field"><label>Сотрудник (доб. → автозаполнение)</label><input id="cfgEmpSearch" placeholder="Поиск: ФИО или доб. номер…" value="'+esc(st.empQ||'')+'"><div id="cfgEmpList" style="max-height:180px;overflow:auto;border:1px solid var(--bd);border-radius:8px;margin-top:6px;padding:2px"></div></div>'+
-    '<div class="field"><label>MAC-адрес телефона *</label><input id="cfgMac" placeholder="0015651234AB" value="'+esc(st.mac)+'" style="font-family:ui-monospace,Consolas,monospace"></div>'+
+    '<div class="field"><label>MAC-адрес телефона в нижнем регистре</label><input id="cfgMac" placeholder="0015651234ab" value="'+esc(st.mac)+'" style="font-family:ui-monospace,Consolas,monospace"></div>'+
     '<div id="cfgVars"></div>'+
     '<div class="row" style="margin-top:8px"><button class="btn sm" id="cfgGen">Сгенерировать</button></div>'+
     '<div class="field" style="margin-top:10px"><label>Превью конфига</label><textarea id="cfgPreview" rows="14" readonly style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:.8rem">'+esc(st.preview)+'</textarea></div>'+
@@ -2122,8 +2236,8 @@ function cfgGenerate(st){
 }
 async function cfgSave(st){
   if(!st.preview){ toast('Сначала сгенерируйте конфиг','err'); return; }
-  const mac=(st.mac||'').replace(/[^0-9A-Fa-f]/g,'');   // регистр сохраняется как введено
-  if(!/^[0-9A-Fa-f]{12}$/.test(mac)){ toast('MAC должен содержать 12 hex-символов','err'); return; }
+  const mac=(st.mac||'').replace(/[^0-9A-Fa-f]/g,'').toLowerCase();   // Yealink → нижний регистр
+  if(!/^[0-9a-f]{12}$/.test(mac)){ toast('MAC должен содержать 12 hex-символов','err'); return; }
   if(/\{\{[^}]+\}\}/.test(st.preview)){ toast('В конфиге остались незаполненные переменные','err'); return; }
   try{
     const r=await apiSaveCfgFile(mac, st.preview);
@@ -2257,14 +2371,13 @@ function cabinetModal(id){
       <div class="field" style="flex:1"><label>vpbx_api_key *</label><input id="cKey" value="${esc(cab.api_key||'')}" placeholder="ID вида ghyT..." ${RO}></div>
     </div>
     <div class="field"><label>vpbx_api_secret (salt) *</label><input id="cSalt" value="${esc(cab.api_salt||'')}" placeholder="секретный ключ подписи" ${RO}></div>
-    <p class="hint">Домен SIP подтягивается автоматически из API кабинета (метод domains) при создании/редактировании сотрудника — отдельное поле не требуется.</p>
     <div class="card" style="background:var(--panel2);padding:12px;margin-bottom:14px;border:1px solid var(--border)">
       <div class="between"><div style="font-size:.82rem;color:var(--muted)">Пулы добавочных номеров</div>
         <button class="btn ghost sm" id="cAddPool" type="button">＋ Пул</button></div>
       <div id="cPools" style="margin-top:8px"></div>
       <p class="hint" style="margin:6px 0 0">Несколько диапазонов внутренней нумерации. Среди добавочных пула ищутся свободные для выдачи новым сотрудникам.</p>
     </div>
-    <p class="hint">${isManager?'Вы можете редактировать только пулы. Изменение названия и ключей недоступно — обратитесь к администратору.':'api_key и salt берутся в личном кабинете Mango → API. Хранятся на сервере, в браузер не возвращаются (маска •••• — ключ не меняется, если не ввести заново).'}</p>
+    ${isManager?'<p class="hint">Вы можете редактировать только пулы. Изменение названия и ключей недоступно — обратитесь к администратору.</p>':''}
     <div class="actions">
       <button class="btn ghost" onclick="closeModal()">Отмена</button>
       <button class="btn" id="cSave">Сохранить</button>
