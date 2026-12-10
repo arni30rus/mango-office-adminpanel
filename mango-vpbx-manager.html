@@ -1845,7 +1845,7 @@ function renderIPs(c){
   });
   tools.appendChild(csvB);
   const rb=el('button','btn ghost sm','↻ Обновить');
-  rb.title='Перечитать TFTP-лог и пересобрать таблицу';
+  rb.title='Перечитать лог и пересобрать таблицу';
   rb.onclick=()=>refreshIps();
   tools.appendChild(rb);
   c.appendChild(tools);
