@@ -64,6 +64,12 @@
   .chk{display:flex;align-items:center;gap:8px;padding:4px 6px;cursor:pointer;font-size:.9rem;border-radius:6px}
   .chk:hover{background:var(--panel2)}
   .chk input{margin:0}
+  .gop-row{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:6px;font-size:.9rem}
+  .gop-row:hover{background:var(--panel2)}
+  .gop-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .gop-pri{display:flex;align-items:center;gap:4px;font-size:.8rem;color:var(--muted);white-space:nowrap}
+  .gop-pri input{width:56px}
+  .gop-pri input:disabled{background:var(--panel2);color:var(--muted);opacity:.6;cursor:not-allowed}
 
   /* ---------- Layout ---------- */
   .app{display:flex;min-height:100vh}
@@ -168,6 +174,7 @@
   .modal .box{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);
     width:100%;max-width:520px;max-height:90vh;overflow-y:auto;padding:22px}
   .modal .box.wide{max-width:780px}
+  .modal .box.grp-edit{max-width:624px}
   .modal h3{margin:0 0 14px}
   .modal .actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
   .modal .sub-h{font-size:.82rem;color:var(--muted);margin:18px 0 8px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
@@ -179,7 +186,7 @@
 
   .pill{display:inline-block;background:var(--panel2);border:1px solid var(--border);border-radius:999px;padding:3px 10px;font-size:.78rem;color:var(--muted)}
   .hint{color:var(--muted);font-size:.82rem}
-  .help-text{line-height:1.65;font-size:.92rem;color:var(--text);max-width:78ch;white-space:normal;word-wrap:break-word}
+  .help-text{line-height:1.65;font-size:.92rem;color:var(--text);white-space:normal;word-wrap:break-word;text-align:justify;padding:4px 14px}
   .help-text h4{margin:14px 0 4px;font-size:.95rem}
   .modal .box.help-editor{max-width:860px}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
@@ -280,7 +287,7 @@
    ========================================================================= */
 
 // Версия приложения. Меняйте только здесь — отображается в подвале сайдбара.
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.5';
 
 const APP = {
   session: null,         // {user, role}
@@ -1477,34 +1484,115 @@ function _renderGroups(all){
 }
 function groupModal(g){
   const isEdit=!!g;
-  const emps=APP.employees.filter(e=>e.cabinetId===tgCab() && !e.isFree);
-  const selOps=isEdit&&Array.isArray(g.operators)?g.operators.map(o=>String(o.id)):[];
-  const opsHtml=emps.length?emps.map(e=>{const hay=((e.name||'')+' '+(e.extension||'')+' '+((e.sips||[]).join(' '))).toLowerCase().trim();return '<label class="chk" data-search="'+esc(hay)+'"><input type="checkbox" value="'+esc(e.userId)+'"'+(selOps.indexOf(String(e.userId))>=0?' checked':'')+'"> '+esc(e.name)+' <span class="muted">('+esc(e.extension||'—')+')</span></label>';}).join(''):('<div class="muted">Нет сотрудников в кабинете.</div>');
+  const cabId=tgCab();
+  const emps=APP.employees.filter(e=>e.cabinetId===cabId && !e.isFree);
+  // Рабочий набор операторов. Берём НАПРЯМУЮ из данных группы: ответ /vpbx/groups (show_users:1)
+  // уже несёт name/extension/priority каждого оператора. Поэтому текущие операторы видны сразу,
+  // без сопоставления id со списком сотрудников (которое и ломало галочки, если оператор не
+  // попадал в отфильтрованный список кабинета или было рассогласование типа/значения id).
+  let opSet=(isEdit&&Array.isArray(g.operators)?g.operators:[]).map(o=>({
+    id:String(o.id),
+    name:o.name||'',
+    extension:o.extension||'',
+    priority:o.priority
+  }));
+  const opIds=new Set(opSet.map(o=>o.id));
+  const empById=id=>{ const v=String(id); return emps.find(e=>String(e.userId)===v); };
   const body='<div class="field"><label>Название *</label><input id="gName" value="'+esc(isEdit?g.name:'')+'"></div>'+
     '<div class="row"><div class="field" style="flex:1"><label>Короткий номер</label><input id="gExt" value="'+esc(isEdit?(g.extension||''):'')+'" inputmode="numeric"></div>'+
     '<div class="field" style="flex:1"><label>Алгоритм распределения</label><select id="gAlg">'+optList(DIAL_GROUP,isEdit?g.dial_alg_group:'5')+'</select></div>'+
     '<div class="field" style="flex:1"><label>Дозвон до сотрудника</label><select id="gAlgU">'+optList(DIAL_USERS,isEdit?g.dial_alg_users:'5')+'</select></div></div>'+
     '<div class="field"><label>Описание</label><input id="gDesc" value="'+esc(isEdit?(g.description||''):'')+'"></div>'+
-    '<div class="field"><label>Операторы группы</label><input id="gOpSearch" placeholder="Поиск по имени или номеру…" style="margin-bottom:8px;width:100%"><div class="chk-list" id="gOpList" style="max-height:180px;overflow:auto;border:1px solid var(--bd);border-radius:8px;padding:8px">'+opsHtml+'</div></div>'+
+    '<div class="field"><label id="gOpCurLbl">Текущие операторы ('+opSet.length+')</label><div id="gOpCur" style="border:1px solid var(--border);border-radius:8px;padding:8px;min-height:42px"></div></div>'+
+    '<div class="field"><label>Добавить операторов</label><input id="gOpSearch" placeholder="Поиск по имени или добавочному…" style="margin-bottom:8px;width:100%"><div class="chk-list" id="gOpList" style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px"></div></div>'+
     '<div class="row" style="margin-top:14px"><button class="btn" id="gSave">Сохранить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
-  openModal((isEdit?'Редактирование группы':'Новая группа'),body);
+  openModal((isEdit?'Редактирование группы':'Новая группа'),body,'grp-edit');
+  // Приоритет имеет смысл только для алгоритма «Паралл. по приоритету» (1). Для остальных
+  // алгоритмов поле приоритета показываем неактивным (disabled) — нагляднее, чем скрывать.
+  function usesPriority(){ const v=$('#gAlg')&&$('#gAlg').value; return v==='1'; }
+  // Секция «Текущие операторы»: рендер из рабочего набора opSet. ✕ — отметить к удалению (с подтверждением).
+  // Перед кнопкой удаления выводим поле приоритета: активно только при alg=1, иначе disabled.
+  function renderCur(){
+    const box=$('#gOpCur'); if(!box)return;
+    const lbl=$('#gOpCurLbl'); if(lbl) lbl.textContent='Текущие операторы ('+opSet.length+')';
+    if(!opSet.length){ box.innerHTML='<div class="muted" style="padding:6px 2px">Операторов нет.</div>'; return; }
+    const priEn=usesPriority();
+    box.innerHTML=opSet.map(o=>{
+      const e=empById(o.id);
+      const name=o.name||(e&&e.name)||('(id '+esc(o.id)+')');
+      const ext=o.extension||(e&&e.extension)||'';
+      const pri='<label class="gop-pri" title="Приоритет вызова (меньше — раньше)'+(priEn?'':' — доступен только для алгоритма «Паралл. по приоритету»')+'">Приор. <input type="number" data-oppri="'+esc(o.id)+'" value="'+(o.priority!=null?esc(o.priority):'')+'" min="1" step="1"'+(priEn?'':' disabled')+'></label>';
+      return '<div class="gop-row"><span class="gop-name"><b>'+esc(name)+'</b> <span class="muted">('+esc(ext||'—')+')</span></span>'+
+        pri+'<button class="btn danger sm" data-opdel="'+esc(o.id)+'" title="Удалить из операторов">✕ Удалить</button></div>';
+    }).join('');
+    box.querySelectorAll('[data-opdel]').forEach(b=>b.onclick=()=>{
+      const id=b.getAttribute('data-opdel');
+      const o=opSet.find(x=>x.id===id); if(!o)return;
+      const e=empById(id);
+      const name=o.name||(e&&e.name)||'оператора';
+      if(!confirm('Удалить оператора «'+name+'» из группы «'+(isEdit?g.name:$('#gName').value.trim())+'»?'))return;
+      opSet=opSet.filter(x=>x.id!==id); opIds.delete(id);
+      renderCur(); renderList();
+    });
+    // Поле приоритета есть всегда; активно только при alg=1. На disabled oninput не сработает.
+    box.querySelectorAll('[data-oppri]').forEach(inp=>{
+      inp.oninput=()=>{
+        const id=inp.getAttribute('data-oppri');
+        const o=opSet.find(x=>x.id===id); if(!o)return;
+        const v=inp.value.trim();
+        o.priority = v===''? undefined : Number(v);
+      };
+    });
+  }
+  // Секция «Добавить»: сотрудники кабинета, которых ЕЩЁ нет в opSet. Чекбокс сразу переносит
+  // сотрудника в «Текущие операторы» (и убирает из списка добавления).
+  function renderList(){
+    const box=$('#gOpList'); if(!box)return;
+    const q=($('#gOpSearch').value||'').trim().toLowerCase();
+    const avail=emps.filter(e=>!opIds.has(String(e.userId)));
+    const rows=avail.map(e=>{
+      const hay=((e.name||'')+' '+(e.extension||'')+' '+((e.sips||[]).join(' '))).toLowerCase().trim();
+      return '<label class="chk" data-search="'+esc(hay)+'" style="'+(q&&!hay.includes(q)?'display:none':'')+'">'+
+        '<input type="checkbox" value="'+esc(e.userId)+'"> '+esc(e.name)+' <span class="muted">('+esc(e.extension||'—')+')</span></label>';
+    });
+    box.innerHTML=rows.length?rows.join(''):'<div class="muted" style="padding:6px 2px">Свободных сотрудников кабинета больше нет.</div>';
+    box.querySelectorAll('input[type=checkbox]').forEach(cb=>cb.onchange=()=>{
+      if(!cb.checked)return;
+      const e=empById(cb.value); if(!e)return;
+      opSet.push({id:String(e.userId), name:e.name, extension:e.extension, priority:undefined});
+      opIds.add(String(e.userId));
+      renderCur(); renderList();
+    });
+  }
   const gSearch=$('#gOpSearch');
-  if(gSearch){ gSearch.oninput=()=>{
-    const q=gSearch.value.trim().toLowerCase();
-    document.querySelectorAll('#gOpList .chk').forEach(l=>{ l.style.display = (!q || (l.getAttribute('data-search')||'').includes(q)) ? '' : 'none'; });
-  }; }
+  if(gSearch) gSearch.oninput=renderList;
+  const gAlgEl=$('#gAlg');
+  if(gAlgEl) gAlgEl.onchange=()=>{ renderCur(); };   // смена алгоритма → показать/скрыть поле приоритета
+  renderCur(); renderList();
   $('#gSave').onclick=async()=>{
     const name=$('#gName').value.trim();
     if(!name){ toast('Укажите название группы','err'); return; }
-    const checked=[...document.querySelectorAll('#modalBox .chk-list input:checked')].map(cb=>({id:cb.value}));
+    // Приоритет шлём только для алгоритмов «по приоритету» (0/1); для прочих он не нужен.
+    const usePri=usesPriority();
+    const operators=opSet.map(o=>{ const r={id:o.id}; if(usePri&&o.priority!=null&&o.priority!=='')r.priority=o.priority; return r; });
     const group={ name, dial_alg_group:Number($('#gAlg').value), dial_alg_users:Number($('#gAlgU').value) };
     const ext=$('#gExt').value.trim(); if(ext)group.extension=ext;
     const desc=$('#gDesc').value.trim(); if(desc)group.description=desc;
-    if(checked.length)group.operators=checked;
+    // При редактировании всегда шлём operators (даже пустой) — иначе удаления не применятся.
+    if(isEdit||operators.length) group.operators=operators;
     try{
-      if(isEdit){ await apiMangoCall(tgCab(),'group/update',{group_id:String(g.id), group}); toast('Группа обновлена','ok'); }
-      else { const r=await apiMangoCall(tgCab(),'group/create',group); toast('Группа создана'+(r.group_id?' (id '+r.group_id+')':''),'ok'); }
-      closeModal(); tgInvalidate('groups',tgCab()); renderGroupsList();
+      if(isEdit){
+        await apiMangoCall(cabId,'group/update',{group_id:String(g.id), group});
+        // Оптимистично обновляем кеш: API Манго имеет задержку чтения после записи (до нескольких минут),
+        // поэтому чистый рефетч сразу после update вернёт ещё старый состав операторов.
+        const cached=APP.tgCache.groups[cabId];
+        if(cached){ const cg=cached.find(x=>String(x.id)===String(g.id)); if(cg) cg.operators=opSet.map(o=>({...o})); }
+        toast('Группа обновлена','ok');
+      } else {
+        const r=await apiMangoCall(cabId,'group/create',group);
+        toast('Группа создана'+(r.group_id?' (id '+r.group_id+')':''),'ok');
+      }
+      closeModal(); tgInvalidate('groups',cabId); renderGroupsList();
     }catch(e){ toast((isEdit?'Не удалось обновить':'Не удалось создать')+': '+e.message,'err'); }
   };
 }
@@ -1845,7 +1933,7 @@ function renderIPs(c){
   });
   tools.appendChild(csvB);
   const rb=el('button','btn ghost sm','↻ Обновить');
-  rb.title='Перечитать лог и пересобрать таблицу';
+  rb.title='Перечитать TFTP-лог и пересобрать таблицу';
   rb.onclick=()=>refreshIps();
   tools.appendChild(rb);
   c.appendChild(tools);
@@ -2176,7 +2264,7 @@ function cfgGeneratePanel(st){
   card.innerHTML='<h4 style="margin:0 0 8px">Генерация конфига</h4>'+
     '<div class="field"><label>Кабинет</label><select id="cfgCab">'+optList([['','— Выберите кабинет —']].concat(cabs.map(c=>[c.id,c.name])), st.cabId)+'</select></div>'+
     '<div class="field"><label>Шаблон</label><select id="cfgTplPick"></select></div>'+
-    '<div class="field"><label>Сотрудник (доб. → автозаполнение)</label><input id="cfgEmpSearch" placeholder="Поиск: ФИО или доб. номер…" value="'+esc(st.empQ||'')+'"><div id="cfgEmpList" style="max-height:180px;overflow:auto;border:1px solid var(--bd);border-radius:8px;margin-top:6px;padding:2px"></div></div>'+
+    '<div class="field"><label>Сотрудник (доб. → автозаполнение)</label><input id="cfgEmpSearch" placeholder="Поиск: ФИО или доб. номер…" value="'+esc(st.empQ||'')+'"><div id="cfgEmpList" style="max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:6px;padding:2px"></div></div>'+
     '<div class="field"><label>MAC-адрес телефона в нижнем регистре</label><input id="cfgMac" placeholder="0015651234ab" value="'+esc(st.mac)+'" style="font-family:ui-monospace,Consolas,monospace"></div>'+
     '<div id="cfgVars"></div>'+
     '<div class="row" style="margin-top:8px"><button class="btn sm" id="cfgGen">Сгенерировать</button></div>'+
