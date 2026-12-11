@@ -673,7 +673,7 @@ const VIEWS = [
   {id:'ips',       label:'IP-адреса',       ic:'🖥'},
   {id:'configs',   label:'Генератор конфигов', ic:'⚙'},
   {id:'pools',     label:'Пулы номеров',    ic:'▦'},
-  {id:'cabinets',  label:'Кабинеты',        ic:'🗂'},
+  {id:'cabinets',  label:'Личные кабинеты', ic:'🗂'},
   {id:'users',     label:'Пользователи',    ic:'🛡'},
   {id:'audit',     label:'Журнал',          ic:'📋'},
   {id:'help',      label:'Справка',         ic:'ℹ'},
@@ -1368,8 +1368,9 @@ function tgCabSel(onChange){
   return s;
 }
 function tgHead(c,title,hint){
+  // Заголовок раздела уже в шапке (viewTitle) — здесь только подсказка мелким шрифтом.
   const h=el('div','between');
-  h.innerHTML='<div><h3 style="margin:0">'+esc(title)+'</h3><p class="hint mb0">'+esc(hint)+'</p></div>';
+  h.innerHTML='<div><p class="hint mb0">'+esc(hint)+'</p></div>';
   c.appendChild(h); c.appendChild(el('div',null,'<div style="height:12px"></div>'));
 }
 function tgLoadingEl(parent,txt){ const d=el('div','card',esc(txt||'Загрузка…')); parent.appendChild(d); return d; }
@@ -1505,7 +1506,7 @@ function groupModal(g){
     '<div class="field"><label>Описание</label><input id="gDesc" value="'+esc(isEdit?(g.description||''):'')+'"></div>'+
     '<div class="field"><label id="gOpCurLbl">Текущие операторы ('+opSet.length+')</label><div id="gOpCur" style="border:1px solid var(--border);border-radius:8px;padding:8px;min-height:42px"></div></div>'+
     '<div class="field"><label>Добавить операторов</label><input id="gOpSearch" placeholder="Поиск по имени или добавочному…" style="margin-bottom:8px;width:100%"><div class="chk-list" id="gOpList" style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px"></div></div>'+
-    '<div class="row" style="margin-top:14px"><button class="btn" id="gSave">Сохранить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+    '<div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="gSave">Сохранить</button></div>';
   openModal((isEdit?'Редактирование группы':'Новая группа'),body,'grp-edit');
   // Приоритет имеет смысл только для алгоритма «Паралл. по приоритету» (1). Для остальных
   // алгоритмов поле приоритета показываем неактивным (disabled) — нагляднее, чем скрывать.
@@ -1668,7 +1669,7 @@ async function schemaAssignModal(line){
     const opts=data.map(s=>'<option value="'+esc(s.schema_id)+'"'+(String(line.schema_id)===String(s.schema_id)?' selected':'')+'>'+esc(s.name||'')+' ('+esc(s.schema_id)+')</option>').join('');
     const body='<div class="field"><label>Номер</label><div><b>'+esc(line.number)+'</b> <span class="muted">line_id '+esc(line.line_id)+'</span></div></div>'+
       '<div class="field"><label>Схема распределения *</label><select id="saSch">'+opts+'</select></div>'+
-      '<div class="row" style="margin-top:14px"><button class="btn" id="saSave">Назначить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+      '<div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="saSave">Назначить</button></div>';
     openModal('Назначить схему на номер',body);
     $('#saSave').onclick=async()=>{
       const schema_id=$('#saSch').value;
@@ -1735,7 +1736,7 @@ async function schemaApplyModal(sch){
     const opts=lines.map(l=>'<option value="'+esc(l.line_id)+'">'+esc(l.number||'')+' (line_id '+esc(l.line_id)+')</option>').join('');
     const body='<div class="field"><label>Схема</label><div><b>'+esc(sch.name||'')+'</b> <span class="muted">('+esc(sch.schema_id)+')</span></div></div>'+
       '<div class="field"><label>Входящий номер *</label><select id="sbLine">'+opts+'</select></div>'+
-      '<div class="row" style="margin-top:14px"><button class="btn" id="sbSave">Назначить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+      '<div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="sbSave">Назначить</button></div>';
     openModal('Назначить схему «'+(sch.name||'')+'»',body);
     $('#sbSave').onclick=async()=>{
       const line_id=$('#sbLine').value;
@@ -1834,7 +1835,7 @@ async function forwardModal(n){
     '<div class="field" style="flex:2"><label>Внешний номер *</label><input id="fENum" value="'+esc(ext.forward_number||'')+'"></div>'+
     '<div class="field" style="flex:1"><label>Ожидание, сек</label><input id="fWait" value="'+esc(ext.forward_wait_sec!=null?ext.forward_wait_sec:'30')+'" inputmode="numeric"></div></div></div>'+
     '<div class="field"><label>Комментарий</label><input id="fComment" value="'+esc(n?n.comment||'':'')+'"></div>'+
-    '<div class="row" style="margin-top:14px"><button class="btn" id="fSave">Сохранить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+    '<div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="fSave">Сохранить</button></div>';
   openModal((isEdit?'Редактирование правила':'Новое правило переадресации'),body);
   fwdToggle();
   $('#fSave').onclick=async()=>{
@@ -1933,7 +1934,7 @@ function renderIPs(c){
   });
   tools.appendChild(csvB);
   const rb=el('button','btn ghost sm','↻ Обновить');
-  rb.title='Перечитать TFTP-лог и пересобрать таблицу';
+  rb.title='Перечитать лог и пересобрать таблицу';
   rb.onclick=()=>refreshIps();
   tools.appendChild(rb);
   c.appendChild(tools);
@@ -2050,7 +2051,7 @@ async function clearIps(months){
 }
 // Полностью очистить JSON (таблица пустеет). Чтобы перечитать TFTP-лог — «↻ Обновить».
 async function clearIpsAll(){
-  if(!confirm('Удалить ВСЕ записи IP-таблицы? Это необратимо. (Чтобы перечитать TFTP-лог — «↻ Обновить».)')) return;
+  if(!confirm('Удалить ВСЕ записи IP-таблицы? Это необратимо.')) return;
   try{
     const r=await apiIpsClear({all:true});
     APP.ips.data=r;
@@ -2137,7 +2138,7 @@ function renderConfigs(c){
   if(!APP.cfg) APP.cfg={ templates:[], _loaded:false, edId:'', edName:'', edContent:'', edOpen:false, tplSel:'', tplContent:'', cabId:'', empId:'', empQ:'', vars:{}, mac:'', preview:'' };
   const st=APP.cfg;
   const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Генератор конфигов</h3></div>';
+  head.innerHTML='<div><p class="hint mb0">Создание шаблонов для IP-телефонов, подстановка переменных по сотруднику и сохранение конфигурации.</p></div>';
   c.appendChild(head);
   c.appendChild(el('div',null,'<div style="height:12px"></div>'));
   const grid=el('div','grid'); grid.style.gridTemplateColumns='repeat(auto-fit,minmax(360px,1fr))';
@@ -2269,7 +2270,7 @@ function cfgGeneratePanel(st){
     '<div id="cfgVars"></div>'+
     '<div class="row" style="margin-top:8px"><button class="btn sm" id="cfgGen">Сгенерировать</button></div>'+
     '<div class="field" style="margin-top:10px"><label>Превью конфига</label><textarea id="cfgPreview" rows="14" readonly style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:.8rem">'+esc(st.preview)+'</textarea></div>'+
-    '<div class="row" style="margin-top:8px"><button class="btn" id="cfgSave">💾 Сохранить &lt;MAC&gt;.cfg</button></div>';
+    '<div class="row" style="margin-top:8px"><button class="btn" id="cfgSave">Сохранить на сервер</button> <button class="btn ghost" id="cfgSavePc" title="Скачать готовый конфиг .cfg на этот компьютер">Сохранить на ПК</button></div>';
   setTimeout(()=>{
     const cabSel=$('#cfgCab');
     if(cabSel){ cabSel.onchange=()=>{ st.cabId=cabSel.value; st.empId=''; st.empQ=''; cfgReRender(); }; }
@@ -2282,6 +2283,7 @@ function cfgGeneratePanel(st){
     cfgRenderVars(st);
     $('#cfgGen').onclick=()=>cfgGenerate(st);
     $('#cfgSave').onclick=()=>cfgSave(st);
+    const pcBtn=$('#cfgSavePc'); if(pcBtn) pcBtn.onclick=()=>cfgSavePc(st);
   },0);
   return card;
 }
@@ -2332,6 +2334,20 @@ async function cfgSave(st){
     toast('Сохранён '+r.file+' → '+(r.path||'/data/tftp'),'ok');
   }catch(e){ toast('Не удалось сохранить: '+e.message,'err'); }
 }
+// Сохранить готовый конфиг локально на ПК (скачивание через браузер).
+function cfgSavePc(st){
+  if(!st.preview){ toast('Сначала сгенерируйте конфиг','err'); return; }
+  const mac=(st.mac||'').replace(/[^0-9A-Fa-f]/g,'').toLowerCase();
+  if(!/^[0-9a-f]{12}$/.test(mac)){ toast('MAC должен содержать 12 hex-символов','err'); return; }
+  if(/\{\{[^}]+\}\}/.test(st.preview)){ toast('В конфиге остались незаполненные переменные','err'); return; }
+  const blob=new Blob([st.preview],{type:'text/plain;charset=utf-8'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url; a.download=mac+'.cfg';
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+  toast('Файл '+mac+'.cfg сохранён на ПК','ok');
+}
 
 /* ---------- Пулы номеров (с раскрытием скрытых) ---------- */
 function renderPools(c){
@@ -2344,7 +2360,7 @@ function renderPools(c){
     });
   });
   const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Пулы номеров</h3><p class="hint mb0">Занятость диапазонов по кабинетам и пулам. Свободные добавочные — клик копирует номер.</p></div>';
+  head.innerHTML='<div><p class="hint mb0">Занятость диапазонов по кабинетам и пулам. Свободные добавочные — клик копирует номер.</p></div>';
   c.appendChild(head);
   c.appendChild(el('div',null,'<div style="height:14px"></div>'));
   const grid=el('div','grid stats');
@@ -2412,12 +2428,8 @@ function renderPoolChips(chips, freeList){
 function renderCabinets(c){
   const canManage = roleCan('canManagePools')||roleCan('canManageCabinets');
   const isAdmin = roleCan('canManageCabinets');
-  const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Личные кабинеты Mango</h3></div>';
-  if(isAdmin) head.appendChild(btn('＋ Добавить кабинет','ghost sm',()=>cabinetModal()));
-  c.appendChild(head);
-  c.appendChild(el('div',null,'<div style="height:14px"></div>'));
-  if(!APP.cabinets.length){c.appendChild(empty('Кабинеты не настроены'));return;}
+  if(isAdmin){ c.appendChild(btn('＋ Добавить кабинет','ghost sm',()=>cabinetModal())); c.appendChild(el('div',null,'<div style="height:10px"></div>')); }
+  if(!APP.cabinets.length){c.appendChild(empty('Личные кабинеты не настроены'));return;}
   const t=el('div','tbl-wrap');
   t.innerHTML='<table><thead><tr><th>Название</th><th>VPBX ID</th><th>API key</th><th>API salt</th><th>Пулы</th><th>Сотр.</th><th></th></tr></thead><tbody>'+
     APP.cabinets.map(cab=>{
@@ -2529,9 +2541,10 @@ function canManageUserRow(u){
 function renderUsers(c){
   if(!roleCan('canViewUsers')){c.appendChild(empty('Нет доступа'));return;}
   const head=el('div','between');
-  const sub = APP.session.role==='viewer' ? '<p class="hint mb0">Видны только вы.</p>'
-            : APP.session.role==='manager' ? '<p class="hint mb0">Видны модераторы и гости.</p>' : '';
-  head.innerHTML='<div><h3 style="margin:0">Пользователи приложения</h3>'+sub+'</div>';
+  const sub = APP.session.role==='viewer' ? 'Видны только вы.'
+            : APP.session.role==='manager' ? 'Видны модераторы и гости.'
+            : 'Учётные записи приложения: роли и доступ к разделам.';
+  head.innerHTML='<div><p class="hint mb0">'+sub+'</p></div>';
   const acts=el('div','row');
   acts.appendChild(btn('🔑 Сменить свой пароль','ghost sm',()=>changeOwnPassModal()));
   if(roleCan('canManageUsers')) acts.appendChild(btn('＋ Добавить','ghost sm',()=>userModal()));
@@ -2610,7 +2623,7 @@ async function apiChangeOwnPass(oldPass,newPass){
 function renderAudit(c){
   if(!roleCan('canViewAudit')){c.appendChild(empty('Нет доступа'));return;}
   const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Журнал действий</h3></div>';
+  head.innerHTML='<div><p class="hint mb0">История действий пользователей: входы, изменения справочника, кабинетов, пулов и схем.</p></div>';
   c.appendChild(head);
   c.appendChild(el('div',null,'<div style="height:10px"></div>'));
 
@@ -2743,10 +2756,6 @@ async function clearAuditAll(){
    СПРАВКА
    ========================================================================= */
 function renderHelp(c){
-  const head=el('div','between');
-  head.innerHTML='<div><h3 style="margin:0">Справка</h3></div>';
-  c.appendChild(head);
-  c.appendChild(el('div',null,'<div style="height:10px"></div>'));
   if(roleCan('canManageHelp')){
     const bar=el('div','toolbar');
     bar.appendChild(btn('✎ Редактировать','ghost sm',()=>helpEditModal()));
@@ -2775,7 +2784,7 @@ function paintHelp(card){
 function helpEditModal(){
   const body='<div class="field"><label>Текст справки (обычный текст, переводы строк сохраняются)</label>'+
     '<textarea id="hText" rows="22" style="width:100%;font-family:inherit;font-size:14px;line-height:1.5;resize:vertical;box-sizing:border-box">'+esc(APP.help.text||'')+'</textarea></div>'+
-    '<div class="row" style="margin-top:14px"><button class="btn" id="hSave">Сохранить</button> <button class="btn ghost" onclick="closeModal()">Отмена</button></div>';
+    '<div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="hSave">Сохранить</button></div>';
   openModal('Редактирование справки',body,'help-editor');
   const ta=$('#hText'); if(ta){ ta.focus(); ta.setSelectionRange(ta.value.length,ta.value.length); }
   $('#hSave').onclick=async()=>{
