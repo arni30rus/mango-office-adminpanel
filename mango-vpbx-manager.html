@@ -725,13 +725,13 @@ async function startSession(sess){
 const VIEWS = [
   {id:'dashboard', label:'Дашборд',         ic:'⌂'},
   {id:'directory', label:'Сотрудники',      ic:'☰'},
-  {id:'groups',    label:'Группы',          ic:'👥'},
-  {id:'numbers',   label:'Номера ВАТС',     ic:'☎'},
+  {id:'ips',       label:'Телефоны',        ic:'🖥'},
+  {id:'configs',   label:'Генератор конфигов', ic:'⚙'},
   {id:'schemes',   label:'Схемы',           ic:'🔀'},
   {id:'forward',   label:'Переадресации',   ic:'↪'},
-  {id:'ips',       label:'IP-адреса',       ic:'🖥'},
-  {id:'configs',   label:'Генератор конфигов', ic:'⚙'},
   {id:'pools',     label:'Пулы номеров',    ic:'▦'},
+  {id:'groups',    label:'Группы',          ic:'👥'},
+  {id:'numbers',   label:'Номера ВАТС',     ic:'☎'},
   {id:'cabinets',  label:'Личные кабинеты', ic:'🗂'},
   {id:'users',     label:'Пользователи',    ic:'🛡'},
   {id:'audit',     label:'Журнал',          ic:'📋'},
@@ -960,7 +960,7 @@ function renderFilters(c, opts){
     s.onchange=()=>{f.status=s.value;APP.page=1; renderDirResults();};
     wrap.appendChild(s);
   }
-  // CSV-экспорт в той же строке, что поиск и фильтры (как в разделе IP-адреса).
+  // CSV-экспорт в той же строке, что поиск и фильтры (как в разделе Телефоны).
   // rows — функция: данные собираются на момент клика, с учётом текущих фильтров/поиска.
   if(opts.csv){
     const cfg=opts.csv;
@@ -1979,7 +1979,7 @@ async function forwardDelete(n){
   catch(e){ toast('Удалить правило не удалось: '+e.message,'err'); }
 }
 
-/* ---------- IP-адреса (таблица телефонов из лога tftpd-hpa) ---------- */
+/* ---------- Телефоны (таблица телефонов из лога tftpd-hpa) ---------- */
 function ipsRel(iso){
   if(!iso) return '';
   const ms=Date.now()-new Date(iso).getTime();
@@ -2006,7 +2006,7 @@ function ipsCabinetMap(){
   return m;
 }
 function renderIPs(c){
-  tgHead(c,'IP-адреса','Клик по IP копирует адрес в буфер. Если номера нет — телефон настроен вручную.');
+  tgHead(c,'Телефоны','Клик по IP копирует адрес в буфер. Если номера нет — телефон настроен вручную.');
   if(!APP.ips) APP.ips={f:'all', data:null, sort:{by:'date', dir:'desc'}};
   const st=APP.ips;
   const tools=el('div','toolbar');
