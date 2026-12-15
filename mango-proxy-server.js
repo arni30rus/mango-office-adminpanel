@@ -675,7 +675,7 @@ async function apiRoute(req, res, parsed) {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
     const newPass = String(body.newPass || '');
-    if (newPass.length < 4) return sendText(res, 400, 'Новый пароль слишком короткий (мин. 4 символа)');
+    if (newPass.length < 8) return sendText(res, 400, 'Новый пароль слишком короткий (мин. 8 символов)');
     const data = loadData();
     const i = data.users.findIndex(x => x.user === s.user);
     if (i < 0) return sendText(res, 404, 'Пользователь не найден');
@@ -699,6 +699,9 @@ async function apiRoute(req, res, parsed) {
     let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
     const data = loadData();
     if (!body.user || !body.role || !ROLES[body.role]) return sendText(res, 400, 'Укажите user и корректную role');
+    // единый минимум длины пароля (как при смене своего пароля)
+    if (body.pass !== undefined && body.pass !== '' && String(body.pass).length < 8)
+      return sendText(res, 400, 'Пароль слишком короткий (мин. 8 символов)');
     // модератор не может назначать администратора и править администраторов
     if (s.role === 'manager' && body.role === 'admin') return sendText(res, 403, 'Модератор не может назначать администратора');
     if (body.id) {

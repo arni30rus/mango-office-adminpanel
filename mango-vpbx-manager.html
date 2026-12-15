@@ -2809,12 +2809,13 @@ function userModal(id, usersCache){
         ${roleKeys.map(r=>`<option value="${r}" ${u.role===r?'selected':''}>${ROLES[r].label}</option>`).join('')}
       </select>
     </div>
-    <div class="field"><label>Пароль ${id?'(оставьте пустым — не менять)':'*'}</label><input id="uPass" type="password" placeholder="••••••"></div>
+    <div class="field"><label>Пароль ${id?'(оставьте пустым — не менять)':'*'}</label><input id="uPass" type="password" placeholder="••••••"><p class="hint mb0">${id?'При смене — минимум 8 символов.':'Минимум 8 символов.'}</p></div>
     <div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="uSave">Сохранить</button></div>
   `);
   $('#uSave').onclick=async()=>{
     const obj={id:id||undefined, user:$('#uUser').value.trim(), name:$('#uName').value.trim(), role:$('#uRole').value, pass:$('#uPass').value};
     if(!obj.user||(!id&&!obj.pass)){toast('Заполните логин и пароль','err');return;}
+    if(obj.pass && obj.pass.length<8){toast('Пароль слишком короткий (мин. 8 символов)','err');return;}
     try{await apiSaveUser(obj); closeModal(); toast('Пользователь сохранён','ok'); renderView();}
     catch(e){toast(e.message,'err');}
   };
@@ -2828,13 +2829,13 @@ async function deleteUser(id, usersCache){
 function changeOwnPassModal(){
   openModal('Смена своего пароля',`
     <div class="field"><label>Текущий пароль *</label><input id="cpOld" type="password" placeholder="••••••" autocomplete="current-password"></div>
-    <div class="field"><label>Новый пароль *</label><input id="cpNew" type="password" placeholder="••••••" autocomplete="new-password"></div>
+    <div class="field"><label>Новый пароль *</label><input id="cpNew" type="password" placeholder="••••••" autocomplete="new-password"><p class="hint mb0">Минимум 8 символов.</p></div>
     <div class="field"><label>Повторите новый *</label><input id="cpNew2" type="password" placeholder="••••••" autocomplete="new-password"></div>
     <div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn" id="cpSave">Сохранить</button></div>`);
   $('#cpSave').onclick=async()=>{
     const old=$('#cpOld').value, nw=$('#cpNew').value, nw2=$('#cpNew2').value;
     if(!old||!nw){toast('Заполните все поля','err');return;}
-    if(nw.length<4){toast('Новый пароль слишком короткий (мин. 4)','err');return;}
+    if(nw.length<8){toast('Новый пароль слишком короткий (мин. 8 символов)','err');return;}
     if(nw!==nw2){toast('Новые пароли не совпадают','err');return;}
     try{await apiChangeOwnPass(old,nw); closeModal(); toast('Пароль изменён','ok');}
     catch(e){toast(e.message,'err');}
