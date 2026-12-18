@@ -296,12 +296,12 @@ const APP_VERSION = '1.0.5';
 const APP = {
   session: null,         // {user, role}
   cabinets: [],          // [{id,name,vpbx_id,api_key,api_salt,domain,pools}]
-  employees: [],         // нормализованные сотрудники (из всех кабинетов)
+  employees: [],         // нормализованные сотрудники (из всех кабинетов); city — локальное поле
   rawByCabinet: {},      // кэш сырых ответов Mango по cabinetId
   lastUpdated: null,
   loading: false,
   view: 'dashboard',
-  filters: { q:'', cabinet:'all', status:'all', department:'all' },
+  filters: { q:'', cabinet:'all', status:'all', department:'all', city:'all' },
   page: 1, pageSize: 20, sortCol: null, sortDir: 'asc',
   audit: { items:[], total:0, page:0, pageSize:50, loading:false,
            users:[], actions:[],
@@ -492,6 +492,13 @@ async function apiSaveEmpCache(cabinets){
   if(!r.ok) throw new Error(await r.text());
   return await r.json();
 }
+// Город — локальное поле сотрудника (живёт в employees.json, в Mango не отправляется).
+// Точечное обновление: { key: "cabinetId:userId", city }.
+async function apiSaveEmpCity(key, city){
+  const r = await fetch('/api/employees/city',{method:'POST',headers:authHeaders(),body:JSON.stringify({key, city})});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
 async function apiGetIps(){
   const r = await fetch('/api/ips',{headers:authHeaders()});
   if(!r.ok) throw new Error(await r.text());
@@ -576,18 +583,16 @@ async function refreshData(manual){
   if(APP.loading) return;
   if(!roleCan('canRefresh') && manual){ toast('У вашей роли нет прав на обновление','err'); return; }
   APP.loading = true; renderRefreshState();
-  // Мгновенный показ из кеша employees.json, если справочник ещё пуст (на случай долгой загрузки Mango).
+  // Локальные поля (город) — подтягиваем в начале каждого обновления, чтобы таблица
+  // Мгновенный показ из кеша employees.json (плоский нормализованный список с городом),
+  // если справочник ещё пуст (на случай долгой загрузки Mango).
   if(!APP.employees.length){
     try{
       const c = await apiGetEmpCache();
-      if(c && Array.isArray(c.cabinets) && c.cabinets.length){
-        const cached=[];
-        for(const cb of c.cabinets){ if(cb && cb.raw) cached.push(...normalizeMangoUsers(cb.raw, cb.id, cb.name)); }
-        if(cached.length){
-          APP.employees = cached;
-          APP.lastUpdated = c.refreshedAt ? new Date(c.refreshedAt) : new Date();
-          if(APP.view) renderView();
-        }
+      if(c && Array.isArray(c.employees) && c.employees.length){
+        APP.employees = c.employees;
+        APP.lastUpdated = c.refreshedAt ? new Date(c.refreshedAt) : new Date();
+        if(APP.view) renderView();
       }
     }catch(e){}
   }
@@ -605,6 +610,12 @@ async function refreshData(manual){
         toast('Кабинет «'+c.name+'»: '+e.message,'err');
       }
     }
+    // Города — локальные поля: переносим из прежнего списка, чтобы живое обновление
+    // (normalizeMangoUsers их не знает) не затирало их в памяти — ровно как writeEmpCache
+    // переносит их при записи employees.json.
+    const prevCity={};
+    for(const p of APP.employees){ if(p.userId!=null && p.city) prevCity[p.cabinetId+':'+p.userId]=p.city; }
+    for(const p of all){ p.city = (p.userId!=null && prevCity[p.cabinetId+':'+p.userId]) || ''; }
     APP.employees = all;
     APP.lastUpdated = new Date();
     if(all.length){
@@ -727,11 +738,11 @@ const VIEWS = [
   {id:'directory', label:'Сотрудники',      ic:'☰'},
   {id:'ips',       label:'Телефоны',        ic:'🖥'},
   {id:'configs',   label:'Генератор конфигов', ic:'⚙'},
-  {id:'schemes',   label:'Схемы',           ic:'🔀'},
-  {id:'forward',   label:'Переадресации',   ic:'↪'},
   {id:'pools',     label:'Пулы номеров',    ic:'▦'},
   {id:'groups',    label:'Группы',          ic:'👥'},
   {id:'numbers',   label:'Номера ВАТС',     ic:'☎'},
+  {id:'schemes',   label:'Схемы',           ic:'🔀'},
+  {id:'forward',   label:'Переадресации',   ic:'↪'},
   {id:'cabinets',  label:'Личные кабинеты', ic:'🗂'},
   {id:'users',     label:'Пользователи',    ic:'🛡'},
   {id:'audit',     label:'Журнал',          ic:'📋'},
@@ -796,9 +807,10 @@ function filteredEmployees(){
     if(f.cabinet!=='all' && e.cabinetId!==f.cabinet) return false;
     if(f.status==='free'){ if(!e.isFree) return false; }
     else if(f.status!=='all' && e.anyStatus!==f.status) return false;
+    if(f.city && f.city!=='all' && (e.city||'')!==f.city) return false;
     if(f.q){
       const q=f.q.toLowerCase();
-      const hay=[e.name,e.extension,(e.sips||[]).join(' '),e.email,e.mobile,e.position,e.cabinetName].join(' ').toLowerCase();
+      const hay=[e.name,e.extension,(e.sips||[]).join(' '),e.email,e.mobile,e.position,e.city,e.cabinetName].join(' ').toLowerCase();
       if(!hay.includes(q)) return false;
     }
     return true;
@@ -960,6 +972,16 @@ function renderFilters(c, opts){
     s.onchange=()=>{f.status=s.value;APP.page=1; renderDirResults();};
     wrap.appendChild(s);
   }
+  // Фильтр по городу (локальное поле, значения — из уже сохранённых сотрудников).
+  if(opts.city){
+    const cities=[...new Set(APP.employees.map(e=>e.city||'').filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru'));
+    if(cities.length){
+      const s=el('select','sel');
+      s.innerHTML='<option value="all">Любой город</option>'+cities.map(ct=>`<option value="${esc(ct)}" ${f.city===ct?'selected':''}>${esc(ct)}</option>`).join('');
+      s.onchange=()=>{f.city=s.value;APP.page=1; renderDirResults();};
+      wrap.appendChild(s);
+    }
+  }
   // CSV-экспорт в той же строке, что поиск и фильтры (как в разделе Телефоны).
   // rows — функция: данные собираются на момент клика, с учётом текущих фильтров/поиска.
   if(opts.csv){
@@ -1006,11 +1028,11 @@ function stat(lbl,val,cls,sub){
 function renderDirectory(c){
   // Панель фильтров стабильна — не перестраивается при поиске/смене страницы/сортировке,
   // поэтому курсор в строке поиска не теряется. Обновляется только #dirResults.
-  renderFilters(c,{status:true, csv:{
+  renderFilters(c,{status:true, city:true, csv:{
     name:'spravochnik.csv',
     rows:()=>sortEmployees(filteredEmployees()).map(e=>({
       cabinet:e.cabinetName, extension:e.extension, name:e.name, sip:sipLabel(e),
-      line_id:lineLabel(e), email:e.email, mobile:e.mobile, department:e.department, position:e.position
+      line_id:lineLabel(e), email:e.email, mobile:e.mobile, city:e.city||'', department:e.department, position:e.position
     }))
   }});
   if(roleCan('canManageEmployees')){
@@ -1046,7 +1068,7 @@ function renderDirResults(){
   const list=all.slice(start,start+ps);
   const sortMark=col=>APP.sortCol===col?(APP.sortDir==='asc'?' ▲':' ▼'):'';
   const t=el('div','tbl-wrap');
-  t.innerHTML='<table><thead><tr><th class="sortable" data-sort="name">ФИО'+sortMark('name')+'</th><th class="sortable" data-sort="ext">Доб.'+sortMark('ext')+'</th><th>SIP</th><th>Исходящий</th><th>Отдел</th><th>Кабинет</th><th>Статус</th>'+(roleCan('canManageEmployees')?'<th></th>':'')+'</tr></thead><tbody>'+
+  t.innerHTML='<table><thead><tr><th class="sortable" data-sort="name">ФИО'+sortMark('name')+'</th><th class="sortable" data-sort="ext">Доб.'+sortMark('ext')+'</th><th>SIP</th><th>Исходящий</th><th>Отдел</th><th>Город</th><th>Кабинет</th><th>Статус</th>'+(roleCan('canManageEmployees')?'<th></th>':'')+'</tr></thead><tbody>'+
     list.map(e=>{
       const st = e.isFree ? '<span class="badge warn"><span class="dot"></span>свободно</span>'
         : e.anyStatus==='on'?'<span class="badge on"><span class="dot"></span>активен</span>'
@@ -1063,6 +1085,7 @@ function renderDirResults(){
         <td><span class="mono">${esc(sipLabel(e))||'<span class="muted">—</span>'}</span></td>
         <td><span class="mono">${esc(lineLabel(e))||'<span class="muted">—</span>'}</span></td>
         <td>${esc(e.department)||'<span class="muted">—</span>'}</td>
+        <td>${esc(e.city)||'<span class="muted">—</span>'}</td>
         <td><span class="pill">${esc(e.cabinetName)}</span></td>
         <td>${st}</td>
         ${roleCan('canManageEmployees')?'<td>'+acts+'</td>':''}
@@ -1134,7 +1157,13 @@ async function employeeModal(emp){
        <div class="field" style="flex:1"><label>${L('Email',!isEdit)}</label><input id="eEmail" value="${esc(emp?emp.email:'')}"></div>
        <div class="field" style="flex:1"><label>${L('Должность',false)}</label><input id="ePosition" value="${esc(emp?emp.position:'')}"></div>
      </div>
-     <div class="field"><label>${L('Отдел',false)}</label><input id="eDept" value="${esc(emp?emp.department:'')}"></div>
+     <div class="row">
+       <div class="field" style="flex:1"><label>${L('Отдел',false)}</label><input id="eDept" value="${esc(emp?emp.department:'')}"></div>
+       <div class="field" style="flex:1"><label>Город</label>
+         <input id="eCity" list="eCityList" value="${esc(emp?emp.city||'':'')}" placeholder="Москва">
+         <datalist id="eCityList">${[...new Set(APP.employees.map(x=>x.city||'').filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')).map(ct=>'<option value="'+esc(ct)+'">').join('')}</datalist>
+       </div>
+     </div>
      <div class="sub-h">Вход в личный кабинет <span class="muted" style="font-weight:400">(необязательно)</span></div>
      <div class="row">
        <div class="field" style="flex:2"><label>Логин ЛК</label><div class="row" style="gap:8px;align-items:center">
@@ -1258,8 +1287,28 @@ async function employeeModal(emp){
     const sipPass=$('#eSipPass').value;
     const email=$('#eEmail').value.trim(), mobile=$('#eMobile').value.trim(),
           position=$('#ePosition').value.trim(), department=$('#eDept').value.trim();
+    const city=$('#eCity').value.trim();   // локальное поле: в Mango не отправляется, пишется в employees.json
     const lkLogin=$('#eLkLogin').value.trim();
     const lkPass=$('#eLkPass').value;
+    // Только город: при редактировании, если ни одно поле Mango не тронуто, запрос в Mango
+    // не отправляем вовсе — меняем локальное поле и обновляем строку в таблице на месте.
+    const mangoUnchanged = isEdit && [name,extension,access_role_id,line_id,email,mobile,position,department,lkLogin]
+      .every((v,i)=>v===[emp.name,emp.extension,String(emp.accessRoleId||''),String(emp.lineId||''),emp.email,emp.mobile,emp.position,emp.department,emp.login][i]);
+    const sipUntouched = !isEdit || (!sipLogin && !sipPass && !domain) ||
+      (sipLogin===sipLabel(emp).split('@')[0] && !sipPass);
+    if(mangoUnchanged && sipUntouched && city!==(emp.city||'')){
+      const extKey=cabId+':'+emp.userId;
+      try{
+        await apiSaveEmpCity(extKey, city);
+        emp.city=city;
+        const inCache=APP.employees.find(e=>e.cabinetId===cabId && String(e.userId)===String(emp.userId));
+        if(inCache) inCache.city=city;
+        closeModal();
+        toast('Город сохранён (без запроса в Mango)','ok');
+        renderView();
+      }catch(e){ toast('Город не сохранён: '+e.message,'err'); }
+      return;
+    }
     // валидация: при создании — все поля; при редактировании — структурные (ФИО/доб./роль/исходящий)
     const missing=[];
     if(!name)missing.push('ФИО');
@@ -1374,6 +1423,16 @@ async function employeeModal(emp){
       }catch(e){ sipNote=' (SIP: '+e.message+')'; }
     }
     closeModal();
+    // 3) Город — локальное поле (employees.json). Пишем уже ПОСЛЕ успешного
+    //    member/create|update, чтобы город не остался у несозданного сотрудника.
+    //    Ошибка города не откатывает сотрудника — покажем тост и продолжим.
+    if(userId!=null && String(userId)!==''){
+      const extKey=cabId+':'+userId;
+      if(city!==((emp&&emp.city)||'')){
+        try{ await apiSaveEmpCity(extKey, city); }
+        catch(e){ toast('Город не сохранён: '+e.message,'err'); }
+      }
+    }
     if(sipNote) toast((isEdit?'Сотрудник сохранён, но':'Сотрудник создан, но')+sipNote,'err');
     else toast(isEdit?'Сотрудник обновлён':'Сотрудник создан','ok');
     await refreshData(false);
@@ -1401,6 +1460,11 @@ async function deleteEmployee(emp){
     }catch(e){ /* не критично — попробуем удалить сотрудника как есть */ }
     // 2) удаляем сотрудника
     await apiMangoCall(emp.cabinetId,'member/delete',{user_id:uid});
+    // 2а) город — локальное поле (employees.json): затираем, чтобы не осталось хвоста
+    try{
+      const extKey=emp.cabinetId+':'+uid;
+      if(emp.city){ await apiSaveEmpCity(extKey,''); }
+    }catch(e){ /* не критично */ }
     // 3) best-effort: перепроверяем SIP-учётки. Шаг 1 уже удалил SIP, привязанные как номера,
     //    но мог остаться «висячий» SIP. sip/delete напрямую на активной учётке давал result 5218
     //    (ошибка сервера) — поэтому повторяем уже ПОСЛЕ удаления сотрудника, и только для тех,
@@ -2006,7 +2070,7 @@ function ipsCabinetMap(){
   return m;
 }
 function renderIPs(c){
-  tgHead(c,'Телефоны','Клик по IP копирует адрес в буфер. Если номера нет — телефон настроен вручную.');
+  tgHead(c,'Телефоны','Клик по IP или MAC копирует значение в буфер. Если номера нет — телефон настроен вручную.');
   if(!APP.ips) APP.ips={f:'all', data:null, sort:{by:'date', dir:'desc'}};
   const st=APP.ips;
   const tools=el('div','toolbar');
@@ -2105,6 +2169,7 @@ async function renderIPsList(){
     list.map(r=>{
       const num=r.number?'<b>'+esc(r.number)+'</b>':'<span class="muted">—</span>';
       const ipBtn='<button class="btn ghost sm" data-ip="'+esc(r.ip||'')+'" style="font-family:ui-monospace,Consolas,monospace">'+esc(r.ip||'—')+'</button>';
+      const macBtn=r.mac?('<button class="btn ghost sm" data-mac="'+esc(r.mac)+'" style="font-family:ui-monospace,Consolas,monospace" title="Клик — скопировать MAC">'+esc(r.mac)+'</button>'):'<span class="muted">—</span>';
       const dt=r.date?('<div>'+esc(new Date(r.date).toLocaleString('ru-RU'))+'</div><span class="muted">'+esc(ipsRel(r.date))+'</span>'):'<span class="muted">—</span>';
       const cab=r.cabinet?'<span class="pill">'+esc(r.cabinet)+'</span>':'<span class="muted">—</span>';
       const act=canM?(
@@ -2117,10 +2182,11 @@ async function renderIPsList(){
         '<button class="btn danger sm" data-del="'+esc(r.mac||'')+'" title="Удалить запись">🗑</button>'+
         '</span>'
       ):'';
-      return '<tr><td>'+num+'</td><td style="font-family:ui-monospace,Consolas,monospace">'+esc(r.mac||'')+'</td><td>'+ipBtn+'</td><td>'+dt+'</td><td>'+cab+'</td>'+(canM?'<td class="act-cell">'+act+'</td>':'')+'</tr>';
+      return '<tr><td>'+num+'</td><td>'+macBtn+'</td><td>'+ipBtn+'</td><td>'+dt+'</td><td>'+cab+'</td>'+(canM?'<td class="act-cell">'+act+'</td>':'')+'</tr>';
     }).join('')+'</tbody></table>';
   res.appendChild(t); res.appendChild(pager);
   t.querySelectorAll('[data-ip]').forEach(b=>b.onclick=()=>copyText(b.getAttribute('data-ip'),'IP '));
+  t.querySelectorAll('[data-mac]').forEach(b=>b.onclick=()=>copyText(b.getAttribute('data-mac'),'MAC '));
   t.querySelectorAll('[data-phone]').forEach(b=>b.onclick=()=>phonePrompt(b.getAttribute('data-phone'), b.getAttribute('data-action')));
   if(canM) t.querySelectorAll('[data-fwd]').forEach(b=>b.onclick=()=>phoneForwardModal(b.getAttribute('data-fwd')));
   if(canM) t.querySelectorAll('[data-check]').forEach(b=>b.onclick=()=>phoneCheck(b.getAttribute('data-check')));

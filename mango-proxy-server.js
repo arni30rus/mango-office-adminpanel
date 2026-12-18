@@ -65,7 +65,16 @@ const TFTP_DIR = process.env.TFTP_DIR || '/data/tftp';
 const TFTP_LOG = process.env.TFTP_LOG || '/var/log/tftpd.log';
 // Кэш-таблица IP-телефонов. При обновлении сливается с логом (старые записи не удаляются).
 const TFTP_IPS_FILE = path.join(HERE, 'tftp-ips.json');
-const EMP_FILE = path.join(HERE, 'employees.json'); // кеш справочника сотрудников
+const EMP_FILE = path.join(HERE, 'employees.json'); // кеш справочника: плоский нормализованный список (см. normalizeMangoUsers)
+// Расписание планировщика (см. startScheduler): список значений «HH:MM» через запятую.
+// ПУСТОЕ значение (EMP_REFRESH_AT="") полностью отключает это обновление.
+// EMP_REFRESH_AT — обновление employees.json (по умолчанию раз в сутки, 01:00);
+// IPS_REFRESH_AT — обновление tftp-ips.json (по умолчанию 02:00 и 14:00).
+// Пример «каждый час»: EMP_REFRESH_AT=00:00,01:00,...,23:00
+// Пустое значение (EMP_REFRESH_AT="") — отключить обновление (см. parseSchedule).
+// Поэтому || -фолбэк здесь НЕ нужен: он бы превратил "" в дефолт.
+const EMP_REFRESH_AT = process.env.EMP_REFRESH_AT;
+const IPS_REFRESH_AT = process.env.IPS_REFRESH_AT;
 const EXT_FIELDS = [
   'general.user_id', 'general.sips', 'groups', 'general.access_role_id',
   'telephony.dial_alg', 'telephony.numbers.schedule', 'telephony.line_id',
@@ -350,10 +359,58 @@ function writeTftpIpsCache(cache) {
 // их нет; на всякий случай перед записью вычищаем любые ключи-секреты.
 function readEmpCache() {
   try { return JSON.parse(fs.readFileSync(EMP_FILE, 'utf8')); }
-  catch (e) { return { cabinets: [], refreshedAt: null }; }
+  catch (e) { return { employees: [], refreshedAt: null }; }
 }
-// Рекурсивно вычистить ключи-секрета (на случай если Mango начнёт возвращать
-// пароли — сейчас ext_fields их не запрашивает, но страховка не лишняя).
+// Нормализация сырого ответа Mango config/users/request в плоский список сотрудников.
+// Единый формат кеша employees.json: фронт кладёт таблицу напрямую, без повторной
+// нормализации. city — локальное поле (не из Mango), подставляется из прежнего файла.
+function normalizeMangoUsers(rawUsers, cabinetId, cabinetName, cityOf){
+  const out = [];
+  const list = Array.isArray(rawUsers)?rawUsers:(rawUsers && rawUsers.users?rawUsers.users:[]);
+  for(const u of list||[]){
+    const g = u.general||{};
+    const t = u.telephony||{};
+    const nums = Array.isArray(t.numbers)?t.numbers:[];
+    const isFree = /^(свободн|свободен|освобожд)/i.test((g.name||'').trim());
+    const emp = {
+      cabinetId, cabinetName,
+      isFree,
+      extension: t.extension ?? g.extension ?? '',
+      name: g.name||'(без имени)',
+      email: g.email||'',
+      department: g.department||'',
+      position: g.position||'',
+      mobile: g.mobile||'',
+      login: g.login||'',
+      userId: g.user_id??null,
+      accessRoleId: g.access_role_id??null,
+      useStatus: g.use_status??null,
+      useCcNumbers: g.use_cc_numbers??null,
+      sips: Array.isArray(g.sips)?g.sips.map(s=>s.number||s):[],
+      outgoingline: t.outgoingline||null,
+      dialAlg: t.dial_alg??null,
+      lineId: t.line_id??null,
+      trunkNumberId: t.trunk_number_id??null,
+      groups: Array.isArray(u.groups)?u.groups:[],
+      numbers: nums.map(n=>({
+        number: n.number||'',
+        numberNormalized: n.number_normalized||n.number||'',
+        protocol: n.protocol||'tel',
+        order: n.order??0,
+        waitSec: n.wait_sec??null,
+        status: n.status||'off',
+      })),
+      city: cityOf(cabinetId, g.user_id),   // локальное поле: Mango его не знает и не перезатирает
+    };
+    if(nums.length===0){emp.anyStatus='none';}
+    else if(nums.some(n=>n.status==='on')){emp.anyStatus='on';}
+    else {emp.anyStatus='off';}
+    out.push(emp);
+  }
+  return out;
+}
+// Рекурсивно вычистить ключи-секрета (страховка: ext_fields пароли не запрашивает,
+// но ответ «сырой» проходит через normalizeMangoUsers до записи в файл).
 function stripSecrets(obj){
   if(Array.isArray(obj)) return obj.map(stripSecrets);
   if(obj && typeof obj==='object'){
@@ -366,11 +423,35 @@ function stripSecrets(obj){
   }
   return obj;
 }
+// Запись кеша:employees = плоский нормализованный список. Города переносятся из
+// уже сохранённого файла (локальные поля), чтобы обновление справочника их не затирало.
 function writeEmpCache(cabinets) {
-  const cache = { cabinets: stripSecrets(Array.isArray(cabinets) ? cabinets : []), refreshedAt: new Date().toISOString() };
+  const prev = readEmpCache();
+  const prevCity = {};
+  for(const e of (prev.employees||[])){ if(e.userId!=null && e.city) prevCity[e.cabinetId+':'+e.userId]=e.city; }
+  const cityOf = (cabId, uid) => (uid!=null && prevCity[cabId+':'+uid]) || '';
+  const employees = [];
+  for(const c of (Array.isArray(cabinets)?cabinets:[])){
+    employees.push(...normalizeMangoUsers(c.raw, c.id, c.name, cityOf));
+  }
+  const cache = { employees: stripSecrets(employees), refreshedAt: new Date().toISOString() };
   const tmp = EMP_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(cache, null, 2), 'utf8');
   fs.renameSync(tmp, EMP_FILE);
+}
+// Точечное обновление города в кеше (employees.json) без похода в Mango:
+// находится запись cabinetId:userId и у неё меняется только поле city.
+function setEmpCity(key, city){
+  const cache = readEmpCache();
+  const employees = Array.isArray(cache.employees) ? cache.employees : [];
+  const [cabId, uid] = String(key).split(':');
+  const found = employees.find(e => String(e.cabinetId)===String(cabId) && String(e.userId)===uid);
+  if(!found) return false;
+  found.city = city || '';
+  const tmp = EMP_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ employees, refreshedAt: cache.refreshedAt || new Date().toISOString() }, null, 2), 'utf8');
+  fs.renameSync(tmp, EMP_FILE);
+  return true;
 }
 // Из конфига телефона (<mac>.cfg) берём «номер» (account.1.label → user_name → auth_name)
 // и SIP-сервер (account.1.sip_server_host / sip_server.1.address / .domain). sipHost отдаём
@@ -596,7 +677,8 @@ async function mangoRequestUsers(cabinet) {
   return { users: [] };
 }
 // Фоновое обновление кеша справочника (employees.json): обходит все кабинеты
-// из конфига, запрашивает у Mango config/users/request и складывает сырой ответ.
+// из конфига, запрашивает у Mango config/users/request и пишет в employees.json
+// ПЛОСКИЙ нормализованный список (города переносятся из прежнего файла — writeEmpCache).
 // Используется планировщиком (01:00) и роутом /api/employees/refresh.
 async function refreshEmpCacheJob(){
   const data = loadData();
@@ -610,7 +692,8 @@ async function refreshEmpCacheJob(){
     }
   }
   writeEmpCache(out);
-  console.log('[emp-cache] обновлён: '+out.length+' кабинетов, '+new Date().toISOString());
+  const n = readEmpCache().employees.length;
+  console.log('[emp-cache] обновлён: '+out.length+' кабинетов, '+n+' сотрудников, '+new Date().toISOString());
   return out;
 }
 
@@ -1012,7 +1095,9 @@ async function apiRoute(req, res, parsed) {
   }
 
   // Кеш справочника сотрудников (employees.json): мгновенный показ при входе в раздел.
-  // GET — любой авторизованный; POST — фронт пишет кеш после успешного обновления.
+  // Формат — плоский нормализованный список { employees:[{...city}], refreshedAt }.
+  // GET — любой авторизованный; POST — фронт пишет кеш после успешного обновления
+  // (города при этом переносятся из прежнего файла, чтобы не затираться).
   if (p === '/api/employees/cache' && method === 'GET') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     return send(res, 200, readEmpCache());
@@ -1021,6 +1106,21 @@ async function apiRoute(req, res, parsed) {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
     writeEmpCache(body && body.cabinets);
+    return send(res, 200, { ok: true });
+  }
+  // Город — локальное поле сотрудника (живёт в employees.json, в Mango НЕ отправляется).
+  // POST точечно меняет city в кеше: { key: "cabinetId:userId", city }.
+  // Права — как на правку сотрудника (canManageEmployees).
+  if (p === '/api/employees/city' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const key = String((body && body.key) || '');
+    if (!/^[^:]+:[^:]+$/.test(key)) return sendText(res, 400, 'Некорректный ключ (нужно cabinetId:userId)');
+    const city = String((body && body.city) || '').trim();
+    const okSet = setEmpCity(key, city);
+    logAudit(s, 'employees.city', { target: key, city: city || '(очищен)' + (okSet ? '' : ' (сотрудник не в кеше)') }, req);
+    if (!okSet) return sendText(res, 404, 'Сотрудник не найден в кеше справочника');
     return send(res, 200, { ok: true });
   }
   // Принудительное фоновое обновление кеша справочника (как делает планировщик в 01:00).
@@ -1137,13 +1237,25 @@ const server = http.createServer(async (req, res) => {
 });
 
 /* Планировщик фонового обновления JSON-кешей (без захода в веб-интерфейс).
-   Сотрудники — раз в сутки в 01:00; IP-таблица — в 02:00 и 14:00.
-   Время локальное (new Date().getHours()). Если сервер перезапущен в момент
-   слота — пропуск до следующего дня/слота. Файлы актуальны для внешних скриптов. */
+   Расписание задаётся переменными окружения EMP_REFRESH_AT / IPS_REFRESH_AT —
+   список «HH:MM» через запятую, время локальное (таймзона сервера).
+   По умолчанию: сотрудники — 01:00; IP-таблица — 02:00 и 14:00.
+   ПУСТАЯ переменная (EMP_REFRESH_AT="") отключает соответствующее обновление.
+   Если сервер перезапущен в момент слота — запуск пропускается до следующего
+   слота (дедуп по календарной дате). Файлы актуальны для внешних скриптов. */
+function parseSchedule(v, def){
+  // Пустое значение — осознанное отключение: дефолт НЕ подставляется.
+  if(v != null && String(v).trim()==='') return [];
+  const list = String(v == null ? '' : v).split(',').map(s => s.trim()).filter(Boolean)
+    .map(s => { const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(s); return m ? String(m[1]).padStart(2,'0') + ':' + m[2] : null; })
+    .filter(Boolean);
+  return list.length ? list : def;
+}
+const _empTimes = parseSchedule(EMP_REFRESH_AT, ['01:00']);
+const _ipsTimes = parseSchedule(IPS_REFRESH_AT, ['02:00','14:00']);
 const SCHEDULED_JOBS = [
-  { name: 'employees-01', at: '01:00', fn: refreshEmpCacheJob },
-  { name: 'ip-02',        at: '02:00', fn: refreshIpsCache },
-  { name: 'ip-14',        at: '14:00', fn: refreshIpsCache },
+  ..._empTimes.map((at,i)=>({ name:'employees-'+i, at, fn: refreshEmpCacheJob })),
+  ..._ipsTimes.map((at,i)=>({ name:'ips-'+i, at, fn: refreshIpsCache })),
 ];
 const _schedLastRun = {};
 function startScheduler(){
@@ -1161,7 +1273,9 @@ function startScheduler(){
       }
     }
   }, 60000);
-  console.log('[scheduler] активен: employees 01:00, ip 02:00 и 14:00 (локальное время)');
+  const empTxt = _empTimes.length ? _empTimes.join(',') : 'ОТКЛЮЧЕНО';
+  const ipsTxt = _ipsTimes.length ? _ipsTimes.join(',') : 'ОТКЛЮЧЕНО';
+  console.log('[scheduler] активен: employees ' + empTxt + ', ip ' + ipsTxt + ' (локальное время)');
 }
 server.listen(PORT, HOST, () => {
   const data = loadData();
