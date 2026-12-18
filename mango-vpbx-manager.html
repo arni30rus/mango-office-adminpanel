@@ -463,6 +463,12 @@ async function apiSaveCfgFile(mac, content){
   if(!r.ok) throw new Error(await r.text());
   return await r.json();
 }
+// Текст <MAC>.cfg из TFTP_DIR — для кнопки «Редактировать конфиг» в разделе «Телефоны».
+async function apiGetCfgFile(mac){
+  const r = await fetch('/api/configs/get?mac='+encodeURIComponent(mac),{headers:authHeaders()});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
 // Команда на IP-телефон: Reboot / AutoP (эквивалент curl -k …/servlet?key=…).
 async function apiPhoneAction(ip, login, password, action){
   const r = await fetch('/api/phones/action',{method:'POST',headers:authHeaders(),body:JSON.stringify({ip, login, password, action})});
@@ -1151,19 +1157,20 @@ async function employeeModal(emp){
      </div>
      <div class="row">
        <div class="field" style="flex:1"><label>${L('Роль (access_role_id)',true)}</label><div id="eRoleWrap">загрузка ролей…</div></div>
-       <div class="field" style="flex:1"><label>${L('Исходящий номер (line_id)',true)}</label><div id="eLineWrap">загрузка линий…</div></div>
-     </div>
-     <div class="row">
        <div class="field" style="flex:1"><label>${L('Email',!isEdit)}</label><input id="eEmail" value="${esc(emp?emp.email:'')}"></div>
-       <div class="field" style="flex:1"><label>${L('Должность',false)}</label><input id="ePosition" value="${esc(emp?emp.position:'')}"></div>
      </div>
      <div class="row">
+       <div class="field" style="flex:1"><label>${L('Должность',false)}</label><input id="ePosition" value="${esc(emp?emp.position:'')}"></div>
        <div class="field" style="flex:1"><label>${L('Отдел',false)}</label><input id="eDept" value="${esc(emp?emp.department:'')}"></div>
-       <div class="field" style="flex:1"><label>Город</label>
-         <input id="eCity" list="eCityList" value="${esc(emp?emp.city||'':'')}" placeholder="Москва">
-         <datalist id="eCityList">${[...new Set(APP.employees.map(x=>x.city||'').filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')).map(ct=>'<option value="'+esc(ct)+'">').join('')}</datalist>
-       </div>
      </div>
+     <div class="field"><label>Город</label>
+       <input id="eCity" list="eCityList" value="${esc(emp?emp.city||'':'')}" placeholder="Москва">
+       <datalist id="eCityList">${[...new Set(APP.employees.map(x=>x.city||'').filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')).map(ct=>'<option value="'+esc(ct)+'">').join('')}</datalist>
+     </div>
+     <div class="sub-h">Исходящий номер (line_id) <span class="muted" style="font-weight:400">(линий может быть много — пользуйтесь поиском)</span></div>
+     <div class="field"><label>Поиск линии</label>
+       <input id="eLineSearch" placeholder="например, 495 — покажет все номера, содержащие эти цифры"></div>
+     <div id="eLineWrap">загрузка линий…</div>
      <div class="sub-h">Вход в личный кабинет <span class="muted" style="font-weight:400">(необязательно)</span></div>
      <div class="row">
        <div class="field" style="flex:2"><label>Логин ЛК</label><div class="row" style="gap:8px;align-items:center">
@@ -1235,16 +1242,54 @@ async function employeeModal(emp){
       if(rolesR&&rolesR.__error) roleWrap.appendChild(el('div','hint',esc(rolesR.__error)));
       roleWrap.appendChild(i);
     }
-    // линии (фильтр region!=='sip'); текущую линию сотрудника сохраняем, даже если её нет в списке
+    // линии (фильтр region!=='sip'): вместо select (сотни линий листать неудобно) —
+    // список с поиском по совпадающим цифрам, как операторы в Группах. Текущая линия
+    // сотрудника отмечена сразу; клик по radio выбирает линию, «✕» у пилюли снимает выбор.
+    // При смене кабинета поиск сбрасывается — линии другого кабинета.
     lineWrap.innerHTML='';
+    const ls=$('#eLineSearch'); if(ls) ls.value='';
     const linesArr = (linesR && !linesR.__error && Array.isArray(linesR.lines)) ? linesR.lines : [];
     if(linesArr.length){
-      const s=el('select','sel'); s.style.width='100%';
-      const o0=el('option'); o0.value=''; o0.textContent='— не указан —'; s.appendChild(o0);
-      let matched=false;
-      linesArr.filter(l=>l.region!=='sip').forEach(l=>{ const o=el('option',{value:l.line_id}); o.textContent=(l.number||'')+(l.name?' · '+l.name:''); o.value=l.line_id; if(emp&&String(emp.lineId)===String(l.line_id)){o.selected=true;matched=true;} s.appendChild(o); });
-      if(emp && emp.lineId && !matched){ const o=el('option',{value:emp.lineId}); o.textContent='текущая: '+emp.lineId; o.value=emp.lineId; o.selected=true; s.appendChild(o); }
-      lineWrap.appendChild(s);
+      const usable = linesArr.filter(l=>l.region!=='sip');
+      const curId = emp ? String(emp.lineId||'') : '';
+      let selected = usable.find(l=>String(l.line_id)===curId) || null;   // единственный источник выбора
+      const box=el('div','chk-list'); box.id='eLineList'; box.style.cssText='max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px';
+      const sel=el('div'); sel.style.cssText='margin-bottom:8px';
+      const renderSel=()=>{
+        sel.innerHTML='';
+        if(!selected){ sel.appendChild(el('div','muted','— линия не выбрана (исходящий номер не задаётся) —')); return; }
+        const p=el('span','pill', esc(selected.number||selected.line_id)+(selected.name?' · '+esc(selected.name):''));
+        p.id='eLineCur'; p.setAttribute('data-lid', String(selected.line_id));
+        const x=el('button','btn ghost sm','✕'); x.title='Снять выбор'; x.style.marginLeft='6px';
+        x.onclick=()=>{ selected=null; renderSel(); renderList(); };
+        sel.appendChild(p); sel.appendChild(x);
+      };
+      const renderList=()=>{
+        const q=($('#eLineSearch').value||'').trim().toLowerCase();
+        box.innerHTML='';
+        let shown=0;
+        usable.forEach(l=>{
+          const lid=String(l.line_id);
+          const hay=((l.number||'')+' '+(l.name||'')+' '+lid).toLowerCase();
+          if(q && !hay.includes(q)) return;
+          shown++;
+          const isSel=selected && String(selected.line_id)===lid;
+          const lab=el('label','chk');
+          lab.innerHTML='<input type="radio" name="eLineRadio" value="'+esc(lid)+'"'+(isSel?' checked':'')+'> '+
+            esc(l.number||lid)+(l.name?' <span class="muted">· '+esc(l.name)+'</span>':' <span class="muted">('+esc(lid)+')</span>');
+          lab.querySelector('input').onchange=()=>{ selected=l; renderSel(); renderList(); };
+          box.appendChild(lab);
+        });
+        if(!shown) box.innerHTML='<div class="muted" style="padding:6px 2px">Нет линий, совпадающих с «'+esc(q)+'».</div>';
+      };
+      const selField=el('div','field');
+      const selLbl=el('label'); selLbl.textContent='Выбрано'; selLbl.style.cssText='display:block;margin-bottom:4px;font-size:.85rem';
+      selField.appendChild(selLbl); selField.appendChild(sel);
+      lineWrap.appendChild(selField);
+      lineWrap.appendChild(box);
+      const inp=$('#eLineSearch');
+      if(inp) inp.oninput=renderList;
+      renderSel(); renderList();
     } else {
       const i=el('input'); i.placeholder='line_id'; i.value=emp?String(emp.lineId||''):'';
       if(linesR&&linesR.__error) lineWrap.appendChild(el('div','hint',esc(linesR.__error)));
@@ -1276,12 +1321,16 @@ async function employeeModal(emp){
     const cabId = isEdit ? emp.cabinetId : (cabSel?cabSel.value:initialCabId);
     const roleWrap=$('#eRoleWrap'), lineWrap=$('#eLineWrap'), domWrap=$('#eDomainWrap');
     const rv = roleWrap.querySelector('select,input');
-    const lv = lineWrap.querySelector('select,input');
+    // line_id: список с поиском — выбор в отмеченном radio; если список не построился
+    // (линий нет / ошибка API) — fallback на обычный input. «✕» у пилюли снимает выбор → line_id пустой.
+    const lRadio = lineWrap.querySelector('input[type=radio]:checked');
+    const lFallback = lineWrap.querySelector('input:not([type=radio])');
+    const lv = lRadio || lFallback;
+    const line_id = lv ? lv.value.trim() : '';
     const dv = domWrap.querySelector('select,input');
     const name=$('#eName').value.trim();
     const extension=$('#eExt').value.trim();
     const access_role_id=rv?rv.value.trim():'';
-    const line_id=lv?lv.value.trim():'';
     const domain=dv?dv.value.trim():'';
     const sipLogin=$('#eSipLogin').value.trim();
     const sipPass=$('#eSipPass').value;
@@ -2176,6 +2225,7 @@ async function renderIPsList(){
         '<span class="ip-acts">'+
         '<button class="btn ghost sm" data-fwd="'+esc(r.ip||'')+'" title="Назначить переадресацию">↪</button>'+
         '<button class="btn ghost sm" data-phone="'+esc(r.ip||'')+'" data-action="AutoP" title="Выполнить автопровижн">⇩</button>'+
+        '<button class="btn ghost sm" data-cfgedit="'+esc(r.mac||'')+'" title="Редактировать конфиг">✏️</button>'+
         '<button class="btn ghost sm" data-check="'+esc(r.ip||'')+'" title="Проверить доступность телефона">📶</button>'+
         '<button class="btn ghost sm" data-phone="'+esc(r.ip||'')+'" data-action="Reboot" title="Выполнить перезагрузку">↻</button>'+
         '<button class="btn ghost sm" data-phone="'+esc(r.ip||'')+'" data-action="Reset" title="Сброс до заводских параметров">🔄</button>'+
@@ -2189,6 +2239,7 @@ async function renderIPsList(){
   t.querySelectorAll('[data-mac]').forEach(b=>b.onclick=()=>copyText(b.getAttribute('data-mac'),'MAC '));
   t.querySelectorAll('[data-phone]').forEach(b=>b.onclick=()=>phonePrompt(b.getAttribute('data-phone'), b.getAttribute('data-action')));
   if(canM) t.querySelectorAll('[data-fwd]').forEach(b=>b.onclick=()=>phoneForwardModal(b.getAttribute('data-fwd')));
+  if(canM) t.querySelectorAll('[data-cfgedit]').forEach(b=>b.onclick=()=>cfgEditModal(b.getAttribute('data-cfgedit')));
   if(canM) t.querySelectorAll('[data-check]').forEach(b=>b.onclick=()=>phoneCheck(b.getAttribute('data-check')));
   t.querySelectorAll('[data-sort]').forEach(th=>th.onclick=()=>{
     const by=th.getAttribute('data-sort');
@@ -2279,6 +2330,41 @@ function phonePrompt(ip, action){
 // Типы: Безусловная (AlwaysFwd), По неответу (NoAnswFwd, +секунды), По занятости (BusyFwd), Все.
 // Метод: servlet?key=AlwaysFwdOn=1001 | BusyFwdOn=1001 | NoAnswFwdOn=1001=24 | *FwdOff (сек — кратно 6).
 // «Все» + Включить — нельзя (кнопка disabled); «Все» + Отключить — шлёт 3 команды (Always/Busy/NoAnsw Off).
+// Редактор конфига <MAC>.cfg: подтягивает текст из TFTP_DIR, textarea на весь модал,
+// сохранение — через существующий POST /api/configs/save (перепишет файл в TFTP_DIR).
+async function cfgEditModal(mac){
+  if(!mac || !/^[0-9a-f]{12}$/.test(mac)){ toast('MAC отсутствует в записи','err'); return; }
+  if(!confirm('Редактировать конфиг '+mac+'.cfg?\nФайл будет открыт из TFTP-каталога сервера; сохранение перезапишет его (телефон подхватит при следующем автопровижене).')) return;
+  let d;
+  try{ d = await apiGetCfgFile(mac); }
+  catch(e){ toast('Не удалось прочитать конфиг: '+e.message,'err'); return; }
+  const head = '<p class="hint mb0">Номер из конфига: <b>'+(d.number?esc(d.number):'<span class="muted">—</span>')+'</b>'+
+    ' · SIP: <b>'+(d.sipHost?esc(d.sipHost):'<span class="muted">—</span>')+'</b>'+
+    ' · файл: <span style="font-family:ui-monospace,Consolas,monospace">'+esc(d.path||mac+'.cfg')+'</span> ('+(d.size||0)+' байт)</p>';
+  const body = head+
+    '<div class="field" style="margin-top:8px"><label>Содержимое '+esc(mac)+'.cfg</label>'+
+    '<textarea id="cfgText" spellcheck="false" style="width:100%;height:min(52vh,460px);font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.45;white-space:pre;overflow:auto"></textarea></div>'+
+    '<div class="actions"><button class="btn ghost" onclick="closeModal()">Отмена</button><button class="btn ok" id="cfgSave">Сохранить</button></div>';
+  openModal('Редактировать конфиг '+mac, body, 'wide');
+  const ta=$('#cfgText');
+  if(ta){ ta.value=d.content||''; }
+  const sv=$('#cfgSave');
+  if(sv) sv.onclick=async()=>{
+    const content=ta?ta.value:'';
+    if(!content.trim()){ toast('Конфиг пустой — сохранять нечего','err'); return; }
+    sv.disabled=true; sv.textContent='Сохранение…';
+    try{
+      await apiSaveCfgFile(mac, content);
+      toast('Конфиг '+mac+'.cfg сохранён в TFTP-каталоге','ok');
+      closeModal();
+      // Номер в таблице берётся из account.1.label — если его поправили, перечитаем таблицу.
+      if(d.number) refreshIps();
+    }catch(e){
+      sv.disabled=false; sv.textContent='Сохранить';
+      toast('Не удалось сохранить: '+e.message,'err');
+    }
+  };
+}
 function phoneForwardModal(ip){
   if(!ip){ toast('IP отсутствует в записи — обновите таблицу','err'); return; }
   const FT=[['always','Безусловная'],['noanswer','По неответу'],['busy','По занятости'],['all','Все']];

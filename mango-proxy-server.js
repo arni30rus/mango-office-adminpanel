@@ -977,6 +977,23 @@ async function apiRoute(req, res, parsed) {
     logAudit(s, 'config.template.delete', { template: removed }, req);
     return send(res, 200, { ok: true });
   }
+  // GET /api/configs/get?mac=<12hex> — прочитать текст <MAC>.cfg из TFTP_DIR для
+  // редактирования в разделе «Телефоны» (кнопка «Редактировать конфиг»).
+  // 404 «файл не найден», если телефон настроен вручную (в логе RRQ есть, файла нет).
+  if (p === '/api/configs/get' && method === 'GET') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    const mac = String(q.get('mac') || '').replace(/[^0-9A-Fa-f]/g, '').toLowerCase();
+    if (!/^[0-9a-f]{12}$/.test(mac)) return sendText(res, 400, 'MAC должен содержать 12 hex-символов');
+    const file = path.join(TFTP_DIR, mac + '.cfg');
+    let content;
+    try { content = fs.readFileSync(file, 'utf8'); }
+    catch (e) { return sendText(res, 404, 'Файл ' + mac + '.cfg не найден в ' + TFTP_DIR + ' (телефон настроен вручную?)'); }
+    if (!content) return sendText(res, 400, 'Файл ' + mac + '.cfg пуст');
+    logAudit(s, 'config.get', { mac, file: mac + '.cfg' }, req);              // чтение перед правкой — тоже в журнал
+    const info = readPhoneInfo(mac);                                  // номер и SIP-хост — для шапки модала
+    return send(res, 200, { mac, content, number: info ? info.number : '', sipHost: info ? info.sipHost : '', path: file, size: content.length });
+  }
   // POST /api/configs/save — сохранить сгенерированный конфиг как <MAC>.cfg в TFTP_DIR
   if (p === '/api/configs/save' && method === 'POST') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
