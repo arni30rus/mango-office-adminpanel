@@ -335,6 +335,14 @@ function genPassword(len=12){
   return p.join('');
 }
 function fmtNum(v){return v==null||v===''?'—':String(v);}
+// Нормализация MAC: форматы с разделителями (00:1A:2B:3C:4D:5E, 00-1A-2B-3C-4D-5E,
+// 001a.2b3c.4d5e) → «001a2b3c4d5e» (только hex, нижний регистр).
+// Порядок пар не переставляет — просто вычищает разделители и регистр.
+function normMac(v){
+  let s=String(v==null?'':v).trim();
+  s=s.replace(/[^0-9A-Fa-f]/g,'');              // двоеточия, дефисы, точки, пробелы — вон
+  return s.toLowerCase();
+}
 function roleCan(a){return APP.session && ROLES[APP.session.role] && ROLES[APP.session.role][a];}
 function uid(){return 'id_'+Math.random().toString(36).slice(2,10);}
 
@@ -1167,9 +1175,8 @@ async function employeeModal(emp){
        <input id="eCity" list="eCityList" value="${esc(emp?emp.city||'':'')}" placeholder="Москва">
        <datalist id="eCityList">${[...new Set(APP.employees.map(x=>x.city||'').filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')).map(ct=>'<option value="'+esc(ct)+'">').join('')}</datalist>
      </div>
-     <div class="sub-h">Исходящий номер (line_id) <span class="muted" style="font-weight:400">(линий может быть много — пользуйтесь поиском)</span></div>
-     <div class="field"><label>Поиск линии</label>
-       <input id="eLineSearch" placeholder="например, 495 — покажет все номера, содержащие эти цифры"></div>
+     <div class="sub-h">Исходящий номер (line_id) <span class="muted" style="font-weight:400">(обязательное поле)</span></div>
+     <div class="field"><input id="eLineSearch" placeholder="введите часть номера для поиска"></div>
      <div id="eLineWrap">загрузка линий…</div>
      <div class="sub-h">Вход в личный кабинет <span class="muted" style="font-weight:400">(необязательно)</span></div>
      <div class="row">
@@ -2645,7 +2652,7 @@ function cfgGeneratePanel(st){
     '<div class="field"><label>Кабинет</label><select id="cfgCab">'+optList([['','— Выберите кабинет —']].concat(cabs.map(c=>[c.id,c.name])), st.cabId)+'</select></div>'+
     '<div class="field"><label>Шаблон</label><select id="cfgTplPick"></select></div>'+
     '<div class="field"><label>Сотрудник (доб. → автозаполнение)</label><input id="cfgEmpSearch" placeholder="Поиск: ФИО или доб. номер…" value="'+esc(st.empQ||'')+'"><div id="cfgEmpList" style="max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:6px;padding:2px"></div></div>'+
-    '<div class="field"><label>MAC-адрес телефона в нижнем регистре</label><input id="cfgMac" placeholder="0015651234ab" value="'+esc(st.mac)+'" style="font-family:ui-monospace,Consolas,monospace"></div>'+
+    '<div class="field"><label>MAC-адрес телефона (сохраняется в нижнем регистре)</label><input id="cfgMac" placeholder="0015651234ab" value="'+esc(st.mac)+'" style="font-family:ui-monospace,Consolas,monospace"></div>'+
     '<div id="cfgVars"></div>'+
     '<div class="row" style="margin-top:8px"><button class="btn sm" id="cfgGen">Сгенерировать</button></div>'+
     '<div class="field" style="margin-top:10px"><label>Превью конфига</label><textarea id="cfgPreview" rows="14" readonly style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:.8rem">'+esc(st.preview)+'</textarea></div>'+
@@ -2656,7 +2663,17 @@ function cfgGeneratePanel(st){
     const pick=$('#cfgTplPick');
     if(pick){ pick.onchange=()=>{ cfgPickGenTpl(st, pick.value); }; }
     const es=$('#cfgEmpSearch'); if(es){ es.oninput=()=>{ st.empQ=es.value; cfgRenderEmpList(st); }; }
-    const macI=$('#cfgMac'); if(macI) macI.oninput=()=>{ st.mac=macI.value; };
+    const macI=$('#cfgMac'); if(macI) macI.oninput=()=>{
+      // Автоприведение при вводе: «00:1A:2B:3C:4D:5E» → «001a2b3c4d5e» сразу в поле.
+      const norm=normMac(macI.value);
+      if(norm!==macI.value){
+        const pos=macI.selectionStart, len=macI.value.length;
+        macI.value=norm; st.mac=norm;
+        // курсор — в конец нормализованного текста (ввод продолжается дальше)
+        try{ macI.setSelectionRange(norm.length, norm.length); }catch(e){}
+        void pos; void len;
+      } else { st.mac=macI.value; }
+    };
     cfgRenderTplPick(st);
     cfgRenderEmpList(st);
     cfgRenderVars(st);
@@ -2705,7 +2722,7 @@ function cfgGenerate(st){
 }
 async function cfgSave(st){
   if(!st.preview){ toast('Сначала сгенерируйте конфиг','err'); return; }
-  const mac=(st.mac||'').replace(/[^0-9A-Fa-f]/g,'').toLowerCase();   // Yealink → нижний регистр
+  const mac=normMac(st.mac);   // любой формат написания → 12 hex в нижнем регистре (Yealink так и запрашивает)
   if(!/^[0-9a-f]{12}$/.test(mac)){ toast('MAC должен содержать 12 hex-символов','err'); return; }
   if(/\{\{[^}]+\}\}/.test(st.preview)){ toast('В конфиге остались незаполненные переменные','err'); return; }
   try{
@@ -2716,7 +2733,7 @@ async function cfgSave(st){
 // Сохранить готовый конфиг локально на ПК (скачивание через браузер).
 function cfgSavePc(st){
   if(!st.preview){ toast('Сначала сгенерируйте конфиг','err'); return; }
-  const mac=(st.mac||'').replace(/[^0-9A-Fa-f]/g,'').toLowerCase();
+  const mac=normMac(st.mac);
   if(!/^[0-9a-f]{12}$/.test(mac)){ toast('MAC должен содержать 12 hex-символов','err'); return; }
   if(/\{\{[^}]+\}\}/.test(st.preview)){ toast('В конфиге остались незаполненные переменные','err'); return; }
   const blob=new Blob([st.preview],{type:'text/plain;charset=utf-8'});
