@@ -2347,7 +2347,7 @@ async function cfgEditModal(mac){
   catch(e){ toast('Не удалось прочитать конфиг: '+e.message,'err'); return; }
   const head = '<p class="hint mb0">Номер из конфига: <b>'+(d.number?esc(d.number):'<span class="muted">—</span>')+'</b>'+
     ' · SIP: <b>'+(d.sipHost?esc(d.sipHost):'<span class="muted">—</span>')+'</b>'+
-    ' · файл: <span style="font-family:ui-monospace,Consolas,monospace">'+esc(d.path||mac+'.cfg')+'</span> ('+(d.size||0)+' байт)</p>';
+    ' · файл: <span style="font-family:ui-monospace,Consolas,monospace">'+esc(mac+'.cfg')+'</span> ('+(d.size||0)+' байт)</p>';
   const body = head+
     '<div class="field" style="margin-top:8px"><label>Содержимое '+esc(mac)+'.cfg</label>'+
     '<textarea id="cfgText" spellcheck="false" style="width:100%;height:min(52vh,460px);font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.45;white-space:pre;overflow:auto"></textarea></div>'+

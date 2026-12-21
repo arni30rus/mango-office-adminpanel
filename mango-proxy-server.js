@@ -593,18 +593,60 @@ async function mangoCall(cabinet, endpoint, jsonObj) {
   form.append('vpbx_api_key', cabinet.api_key);
   form.append('sign', sign);
   form.append('json', json);
-  const res = await fetch(MANGO_BASE + endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form.toString(),
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error('Mango HTTP ' + res.status + ': ' + text.slice(0, 300));
-  let data;
-  try { data = JSON.parse(text); }
-  catch (e) { throw new Error('Mango: некорректный JSON в ответе: ' + text.slice(0, 200)); }
-  return data;
+
+  // Сетевые сбои до Mango (обрыв соединения, таймаут DNS, 502/503/504 от их балансировщика)
+  // — не редкость при параллельной работе нескольких админов: каждый «↻ Обновить» бьёт
+  // в config/users/request по всем кабинетам, и Mango лимитирует соединения.
+  // Поэтому: таймаут на каждый заход + до 3 попыток с паузой 1с/2с. HTTP 4xx и коды
+  // ошибок в самом ответе не ретраим — это осмысленные ответы, а не сбои сети.
+  const ATTEMPTS = 3, TIMEOUT_MS = 30000;
+  let lastErr = null;
+  for (let i = 1; i <= ATTEMPTS; i++) {
+    let res;
+    try {
+      res = await fetch(MANGO_BASE + endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch (e) {
+      // fetch failed / timeout — сетевой сбой, ретраим
+      lastErr = new Error(mangoNetMsg(e) + (i < ATTEMPTS ? ' — попытка ' + i + ' из ' + ATTEMPTS + ', повторяю…' : ' (попыток ' + ATTEMPTS + ' — все неуспешны)'));
+      console.log('[mango] ' + endpoint + ': сетевая ошибка, попытка ' + i + '/' + ATTEMPTS + ': ' + lastErr.message);
+      if (i < ATTEMPTS) { await sleep(i * 1000); continue; }
+      break;
+    }
+    const text = await res.text();
+    if (!res.ok) {
+      lastErr = new Error('Mango HTTP ' + res.status + ': ' + text.slice(0, 300));
+      // 5xx — сбой на стороне Mango/LB; 429 — превышен лимит запросов ( Mango: код 4290).
+      // Оба временные: ретраим. Остальные 4xx — осмысленный отказ, не ретраим.
+      if ((res.status >= 500 || res.status === 429) && i < ATTEMPTS) {
+        console.log('[mango] ' + endpoint + ': HTTP ' + res.status + ', попытка ' + i + '/' + ATTEMPTS + ' — пауза и повтор');
+        await sleep(i * 1000); continue;
+      }
+      throw lastErr;
+    }
+    let data;
+    try { data = JSON.parse(text); }
+    catch (e) { throw new Error('Mango: некорректный JSON в ответе: ' + text.slice(0, 200)); }
+    return data;
+  }
+  throw lastErr || new Error('Mango: неизвестная ошибка');
 }
+// Человеческое сообщение о сетевой ошибке fetch: голый e.message — это просто «fetch failed»,
+// реальная причина — в e.cause (ECONNRESET, ETIMEDOUT, ENOTFOUND…). Достаём её наружу.
+function mangoNetMsg(e){
+  const cause = e && e.cause ? (e.cause.code || e.cause.message || '') : '';
+  if (e && e.name === 'TimeoutError') return 'Mango: нет ответа за ' + 30 + ' с (таймаут)';
+  if (e && e.name === 'AbortError') return 'Mango: запрос прерван (таймаут)';
+  // UND_ERR_CONNECT_TIMEOUT — TCP-соединение не установилось (узкий канал, файрвол или
+  // блок адреса на стороне сети): это не ответ Mango, а отсутствие связи с ним.
+  if (cause === 'UND_ERR_CONNECT_TIMEOUT') return 'Mango: не удалось установить соединение (connect timeout) — проверьте сеть/доступ до app.mango-office.ru с этого сервера';
+  return 'Mango: сеть недоступна (' + (cause || (e && e.message) || 'fetch failed') + ')';
+}
+function sleep(ms){ return new Promise(r => setTimeout(r, ms)); }
 // Команда на IP-телефон (Yealink и др.): эквивалент
 //   curl -k "https://login:password@IP/servlet?key=Reboot"   (или key=AutoP / key=Reset)
 // Браузер не может сам стучаться на https телефона с самоподписанным сертификатом
@@ -670,12 +712,25 @@ function deriveTarget(p){
     || p.login || p.client_phone_number || p.name || null;
 }
 async function mangoRequestUsers(cabinet) {
-  const data = await mangoCall(cabinet, 'config/users/request', { ext_fields: EXT_FIELDS });
-  if (Array.isArray(data)) return { users: data };
-  if (data && Array.isArray(data.users)) return { users: data.users };
-  if (data && data.result === 'error') throw new Error('Mango error: ' + JSON.stringify(data));
-  return { users: [] };
+  // Single-flight: если N админов одновременно жмут «↻ Обновить», все их запросы
+  // config/users/request по одному кабинету сливаются в один реальный поход в Mango,
+  // остальные ждут и получают тот же результат. Против лимитов Mango (HTTP 429/код 4290).
+  const key = 'users:' + cabinet.id;
+  const inflight = USERS_INFLIGHT.get(key);
+  if (inflight) return inflight;
+  const p = (async () => {
+    try {
+      const data = await mangoCall(cabinet, 'config/users/request', { ext_fields: EXT_FIELDS });
+      if (Array.isArray(data)) return { users: data };
+      if (data && Array.isArray(data.users)) return { users: data.users };
+      if (data && data.result === 'error') throw new Error('Mango error: ' + JSON.stringify(data));
+      return { users: [] };
+    } finally { USERS_INFLIGHT.delete(key); }
+  })();
+  USERS_INFLIGHT.set(key, p);
+  return p;
 }
+const USERS_INFLIGHT = new Map();
 // Фоновое обновление кеша справочника (employees.json): обходит все кабинеты
 // из конфига, запрашивает у Mango config/users/request и пишет в employees.json
 // ПЛОСКИЙ нормализованный список (города переносятся из прежнего файла — writeEmpCache).
