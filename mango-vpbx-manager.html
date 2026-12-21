@@ -2347,7 +2347,7 @@ async function cfgEditModal(mac){
   catch(e){ toast('Не удалось прочитать конфиг: '+e.message,'err'); return; }
   const head = '<p class="hint mb0">Номер из конфига: <b>'+(d.number?esc(d.number):'<span class="muted">—</span>')+'</b>'+
     ' · SIP: <b>'+(d.sipHost?esc(d.sipHost):'<span class="muted">—</span>')+'</b>'+
-    ' · файл: <span style="font-family:ui-monospace,Consolas,monospace">'+esc(mac+'.cfg')+'</span> ('+(d.size||0)+' байт)</p>';
+    ' · файл: <span style="font-family:ui-monospace,Consolas,monospace">'+esc(d.path||mac+'.cfg')+'</span> ('+(d.size||0)+' байт)</p>';
   const body = head+
     '<div class="field" style="margin-top:8px"><label>Содержимое '+esc(mac)+'.cfg</label>'+
     '<textarea id="cfgText" spellcheck="false" style="width:100%;height:min(52vh,460px);font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.45;white-space:pre;overflow:auto"></textarea></div>'+
@@ -3219,7 +3219,10 @@ function openModal(title,html,cls){
   $('#modal').classList.add('open');
 }
 function closeModal(){$('#modal').classList.remove('open');}
-$('#modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal();});
+// Закрытие формы — только кнопками «Отмена»/«Сохранить» или клавишей Esc.
+// Клик по тёмному фону вне формы игнорируем: случайный клик мимо не должен
+// закрывать форму и терять введённые данные (закрывалась сама — жалоба).
+$('#modal').addEventListener('click',e=>{ if(e.target.id==='modal'){ e.preventDefault(); e.stopPropagation(); } });
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
 
 function csvCell(v){
