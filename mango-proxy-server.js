@@ -453,11 +453,13 @@ function setEmpCity(key, city){
   fs.renameSync(tmp, EMP_FILE);
   return true;
 }
-// Из конфига телефона (<mac>.cfg) берём «номер» (account.1.label → user_name → auth_name)
-// и SIP-сервер (account.1.sip_server_host / sip_server.1.address / .domain). sipHost отдаём
-// фронту как есть (нижний регистр, без порта): кабинет фронт определяет отдельно — по
-// SIP-колонке сотрудников (домен после @ в e.sips[0] → кабинет). Возвращает {number, sipHost}
-// или null, если файла конфига нет (телефон настроен вручную).
+// Из конфига телефона (<mac>.cfg) берём «номер» (account.1.label → user_name → auth_name),
+// «ФИО» (account.1.display_name — как его видят вызывающие, Yealink отдаёт в DISPLAED_NAME;
+// запас — account.1.display_name) и SIP-сервер (account.1.sip_server_host /
+// sip_server.1.address / .domain). sipHost отдаём фронту как есть (нижний регистр,
+// без порта): кабинет фронт определяет отдельно — по SIP-колонке сотрудников (домен
+// после @ в e.sips[0] → кабинет). Возвращает {number, fio, sipHost} или null,
+// если файла конфига нет (телефон настроен вручную).
 function readPhoneInfo(mac) {
   const file = path.join(TFTP_DIR, mac + '.cfg');
   let raw;
@@ -469,11 +471,14 @@ function readPhoneInfo(mac) {
     return m[1].replace(/^["']|["']$/g, '').trim();
   };
   const number = pick('account\\.1\\.label') || pick('account\\.1\\.user_name') || pick('account\\.1\\.auth_name') || '';
+  // ФИО с телефона: display_name (что высвечивается при звонке). Запасной источник
+  // user_name/auth_name НЕ используем — это логины, не ФИО.
+  const fio = pick('account\\.1\\.display_name') || '';
   const sipHost = (pick('account\\.1\\.sip_server_host')
     || pick('account\\.1\\.sip_server\\.1\\.address')
     || pick('account\\.1\\.sip_server\\.1\\.domain')
     || '').toLowerCase().replace(/:\d+$/, '').trim();
-  return { number, sipHost };
+  return { number, fio, sipHost };
 }
 // Телефон (Yealink) запрашивает конфиг именно в нижнем регистре: <mac>.cfg.
 // Поэтому регулярка ловит только lowercase-12-hex — это заодно отсекает y000000000000.cfg
@@ -510,8 +515,8 @@ function parseTftpLogItems() {
   }
   return [...byMac.values()]
     .map(r => {
-      const info = readPhoneInfo(r.mac) || { number: '', sipHost: '' };
-      return { mac: r.mac, ip: r.ip, number: info.number || '', sipHost: info.sipHost || '', date: r.date };
+      const info = readPhoneInfo(r.mac) || { number: '', fio: '', sipHost: '' };
+      return { mac: r.mac, ip: r.ip, number: info.number || '', fio: info.fio || '', sipHost: info.sipHost || '', date: r.date };
     })
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));   // свежие сверху
 }
@@ -1046,8 +1051,8 @@ async function apiRoute(req, res, parsed) {
     catch (e) { return sendText(res, 404, 'Файл ' + mac + '.cfg не найден в ' + TFTP_DIR + ' (телефон настроен вручную?)'); }
     if (!content) return sendText(res, 400, 'Файл ' + mac + '.cfg пуст');
     logAudit(s, 'config.get', { mac, file: mac + '.cfg' }, req);              // чтение перед правкой — тоже в журнал
-    const info = readPhoneInfo(mac);                                  // номер и SIP-хост — для шапки модала
-    return send(res, 200, { mac, content, number: info ? info.number : '', sipHost: info ? info.sipHost : '', path: file, size: content.length });
+    const info = readPhoneInfo(mac);                                  // номер, ФИО и SIP-хост — для шапки модала
+    return send(res, 200, { mac, content, number: info ? info.number : '', fio: info ? info.fio : '', sipHost: info ? info.sipHost : '', path: file, size: content.length });
   }
   // POST /api/configs/save — сохранить сгенерированный конфиг как <MAC>.cfg в TFTP_DIR
   if (p === '/api/configs/save' && method === 'POST') {

@@ -131,6 +131,9 @@
   tbody td{padding:9px 12px;border-top:1px solid var(--border);vertical-align:top}
   .ips-tbl thead th,.ips-tbl tbody td{padding-left:10px;padding-right:10px}
   .ips-tbl td.act-cell{white-space:nowrap}
+  /* ФИО — как в разделе Сотрудники: колонка узкая, длинные имена переносятся
+     по пробелу (overflow-wrap — запас для неразрывных длинных слов). */
+  .ips-tbl td.fio-cell{max-width:200px;white-space:normal;overflow-wrap:break-word}
   .ip-acts{display:inline-flex;gap:6px;align-items:center}
   tbody tr:hover{background:var(--row-hover)}
   td .num{font-variant-numeric:tabular-nums}
@@ -298,6 +301,7 @@ const APP = {
   cabinets: [],          // [{id,name,vpbx_id,api_key,api_salt,domain,pools}]
   employees: [],         // нормализованные сотрудники (из всех кабинетов); city — локальное поле
   rawByCabinet: {},      // кэш сырых ответов Mango по cabinetId
+  lineMap: {},           // «cabinetId:line_id» → номер линии (для колонки «Исходящий»)
   lastUpdated: null,
   loading: false,
   view: 'dashboard',
@@ -543,6 +547,22 @@ async function apiMangoGet(name, cabinetId){
   if(!r.ok) throw new Error('Mango ('+name+'): '+ (await r.text()));
   return await r.json();
 }
+// Карта «cabinetId:line_id → номер линии» по всем кабинетам (для колонки «Исходящий»).
+// region!=='sip' не фильтруем: исходящая линия может быть любой; приоритет — поле number,
+// запас — line_id (номер обычно в number, а не в name).
+async function apiLinesAll(cabinets){
+  const m = {};
+  await Promise.all((cabinets||[]).map(async c=>{
+    try{
+      const r = await apiMangoGet('lines', c.id);
+      const lines = (r && Array.isArray(r.lines)) ? r.lines : [];
+      lines.forEach(l=>{
+        if(l && l.line_id!=null) m[c.id+':'+String(l.line_id)] = String(l.number||l.line_id||'');
+      });
+    }catch(e){ /* кабинет недоступен — колонка останется с line_id */ }
+  }));
+  return m;
+}
 async function apiMangoCall(cabinetId, op, payload){
   const r = await fetch('/api/mango/call',{method:'POST',headers:authHeaders(),body:JSON.stringify({cabinet:cabinetId, op, payload})});
   if(!r.ok) throw new Error(await r.text());
@@ -614,6 +634,10 @@ async function refreshData(manual){
     const cabs = APP.cabinets;
     const all = [];
     APP.rawByCabinet = {};
+    // Линии кабинетов — для колонки «Исходящий» (line_id → номер линии). Качаем параллельно
+    // со справочником: это отдельный endpoint (incominglines), в users его значений нет.
+    // Ошибку не показываем: колонка просто останется с line_id (как раньше).
+    apiLinesAll(cabs).then(m=>{ APP.lineMap = m; if(APP.view==='directory') renderDirResults(); }).catch(()=>{});
     for(const c of cabs){
       try{
         const raw = await apiMangoUsers(c.id);
@@ -824,7 +848,9 @@ function filteredEmployees(){
     if(f.city && f.city!=='all' && (e.city||'')!==f.city) return false;
     if(f.q){
       const q=f.q.toLowerCase();
-      const hay=[e.name,e.extension,(e.sips||[]).join(' '),e.email,e.mobile,e.position,e.city,e.cabinetName].join(' ').toLowerCase();
+      // lineLabel — исходящий номер линии (или line_id, если линии не загружены): поиск
+      // находит сотрудника и по номеру линии, и по id.
+      const hay=[e.name,e.extension,(e.sips||[]).join(' '),e.email,e.mobile,e.position,e.city,e.cabinetName,lineLabel(e)].join(' ').toLowerCase();
       if(!hay.includes(q)) return false;
     }
     return true;
@@ -861,8 +887,16 @@ function sipLabel(e){
   if(Array.isArray(e.sips) && e.sips.length) return e.sips.join(', ');
   return '';
 }
+// Исходящая линия сотрудника: telephony.line_id — это id линии (Mango отдаёт в формате
+// «(значение, id линии)»), а в таблице нужно само значение — номер линии (например,
+// 74950000001). Карта «cabinetId:line_id → number» заполняется в refreshData() параллельным
+// запросом lines по каждому кабинету; если линии ещё не загружены (первый показ из кеша
+// employees.json) или id не найден — показываем сам line_id (не теряем информацию).
 function lineLabel(e){
-  return e.lineId?String(e.lineId):'';
+  const lid = e.lineId==null?'':String(e.lineId);
+  if(!lid) return '';
+  const ln = APP.lineMap && APP.lineMap[e.cabinetId+':'+lid];
+  return ln ? ln : lid;
 }
 
 /* ---------- Пулы ---------- */
@@ -2126,11 +2160,11 @@ function ipsCabinetMap(){
   return m;
 }
 function renderIPs(c){
-  tgHead(c,'Телефоны','Клик по IP или MAC копирует значение в буфер. Если номера нет — телефон настроен вручную.');
+  tgHead(c,'Телефоны','Клик по IP или MAC копирует значение в буфер. ФИО и номер — из конфига телефона; если их нет — телефон настроен вручную.');
   if(!APP.ips) APP.ips={f:'all', data:null, sort:{by:'date', dir:'desc'}};
   const st=APP.ips;
   const tools=el('div','toolbar');
-  tools.appendChild(tgSearchBox('Поиск: MAC, IP, номер…', 'ips', renderIPsList));
+  tools.appendChild(tgSearchBox('Поиск: MAC, IP, номер, ФИО…', 'ips', renderIPsList));
   const fSel=el('select','sel');
   fSel.innerHTML=[['all','Все'],['with','С номером'],['without','Без номера']].map(o=>'<option value="'+o[0]+'"'+(st.f===o[0]?' selected':'')+'>'+o[1]+'</option>').join('');
   fSel.onchange=()=>{st.f=fSel.value;APP.tgPage.ips=1;renderIPsList();};
@@ -2143,11 +2177,11 @@ function renderIPs(c){
     if(st.f==='with') rows=rows.filter(r=>r.number);
     else if(st.f==='without') rows=rows.filter(r=>!r.number);
     const q=(APP.tgQ.ips||'').trim().toLowerCase();
-    if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')+' '+(r.cabinet||'')).toLowerCase().includes(q));
+    if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')+' '+(r.fio||'')+' '+(r.cabinet||'')).toLowerCase().includes(q));
     if(!rows.length){ toast('Нет данных для экспорта','err'); return; }
-    const head=['Номер','MAC','IP','Дата','Кабинет'];
+    const head=['ФИО','Номер','MAC','IP','Дата','Кабинет'];
     const lines=[head.join(';')].concat(rows.map(r=>{
-      const cells=[r.number||'', r.mac||'', r.ip||'', r.date?new Date(r.date).toLocaleString('ru-RU'):'', r.cabinet||''];
+      const cells=[r.fio||'', r.number||'', r.mac||'', r.ip||'', r.date?new Date(r.date).toLocaleString('ru-RU'):'', r.cabinet||''];
       return cells.map(csvCell).join(';');
     }));
     const blob=new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'});
@@ -2186,10 +2220,15 @@ async function renderIPsList(){
   if(st.f==='with') rows=rows.filter(r=>r.number);
   else if(st.f==='without') rows=rows.filter(r=>!r.number);
   const q=(APP.tgQ.ips||'').trim().toLowerCase();
-  if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')+' '+(r.cabinet||'')).toLowerCase().includes(q));
-  // Сортировка: по умолчанию дата ↓ (как отдаёт бэкенд). Клик по «Номер»/«Дата» переключает.
+  if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')+' '+(r.fio||'')+' '+(r.cabinet||'')).toLowerCase().includes(q));
+  // Сортировка: по умолчанию дата ↓ (как отдаёт бэкенд). Клик по «ФИО»/«Номер»/«Дата» переключает.
   const s=st.sort||{by:'date',dir:'desc'};
   rows=[...rows].sort((a,b)=>{
+    if(s.by==='fio'){
+      const c=(a.fio||'').localeCompare(b.fio||'','ru');           // пустые ФИО — в конец
+      if(!c) return s.dir==='asc'?0:0;
+      return s.dir==='asc'?c:-c;
+    }
     if(s.by==='number'){
       const c=(a.number||'').localeCompare(b.number||'', 'ru', {numeric:true});
       return s.dir==='asc'?c:-c;
@@ -2221,8 +2260,9 @@ async function renderIPsList(){
   const sortIc=(by)=> (s.by===by ? (s.dir==='asc'?' ▲':' ▼') : '');
   const thS=(by,label)=>'<th style="cursor:pointer;user-select:none" data-sort="'+by+'">'+label+sortIc(by)+'</th>';
   const t=el('div','tbl-wrap');
-  t.innerHTML='<table class="ips-tbl"><thead><tr>'+thS('number','Номер')+'<th>MAC</th><th>IP</th>'+thS('date','Дата')+'<th>Кабинет</th>'+(canM?'<th class="act-cell"></th>':'')+'</tr></thead><tbody>'+
+  t.innerHTML='<table class="ips-tbl"><thead><tr>'+thS('fio','ФИО')+thS('number','Номер')+'<th>MAC</th><th>IP</th>'+thS('date','Дата')+'<th>Кабинет</th>'+(canM?'<th class="act-cell"></th>':'')+'</tr></thead><tbody>'+
     list.map(r=>{
+      const fio=r.fio?'<b>'+esc(r.fio)+'</b>':'<span class="muted">—</span>';
       const num=r.number?'<b>'+esc(r.number)+'</b>':'<span class="muted">—</span>';
       const ipBtn='<button class="btn ghost sm" data-ip="'+esc(r.ip||'')+'" style="font-family:ui-monospace,Consolas,monospace">'+esc(r.ip||'—')+'</button>';
       const macBtn=r.mac?('<button class="btn ghost sm" data-mac="'+esc(r.mac)+'" style="font-family:ui-monospace,Consolas,monospace" title="Клик — скопировать MAC">'+esc(r.mac)+'</button>'):'<span class="muted">—</span>';
@@ -2239,7 +2279,7 @@ async function renderIPsList(){
         '<button class="btn danger sm" data-del="'+esc(r.mac||'')+'" title="Удалить запись">🗑</button>'+
         '</span>'
       ):'';
-      return '<tr><td>'+num+'</td><td>'+macBtn+'</td><td>'+ipBtn+'</td><td>'+dt+'</td><td>'+cab+'</td>'+(canM?'<td class="act-cell">'+act+'</td>':'')+'</tr>';
+      return '<tr><td class="fio-cell">'+fio+'</td><td>'+num+'</td><td>'+macBtn+'</td><td>'+ipBtn+'</td><td>'+dt+'</td><td>'+cab+'</td>'+(canM?'<td class="act-cell">'+act+'</td>':'')+'</tr>';
     }).join('')+'</tbody></table>';
   res.appendChild(t); res.appendChild(pager);
   t.querySelectorAll('[data-ip]').forEach(b=>b.onclick=()=>copyText(b.getAttribute('data-ip'),'IP '));
@@ -2346,6 +2386,7 @@ async function cfgEditModal(mac){
   try{ d = await apiGetCfgFile(mac); }
   catch(e){ toast('Не удалось прочитать конфиг: '+e.message,'err'); return; }
   const head = '<p class="hint mb0">Номер из конфига: <b>'+(d.number?esc(d.number):'<span class="muted">—</span>')+'</b>'+
+    ' · ФИО: <b>'+(d.fio?esc(d.fio):'<span class="muted">—</span>')+'</b>'+
     ' · SIP: <b>'+(d.sipHost?esc(d.sipHost):'<span class="muted">—</span>')+'</b>'+
     ' · файл: <span style="font-family:ui-monospace,Consolas,monospace">'+esc(d.path||mac+'.cfg')+'</span> ('+(d.size||0)+' байт)</p>';
   const body = head+
