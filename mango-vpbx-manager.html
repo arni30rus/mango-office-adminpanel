@@ -2262,7 +2262,7 @@ async function renderIPsList(){
   const t=el('div','tbl-wrap');
   t.innerHTML='<table class="ips-tbl"><thead><tr>'+thS('fio','ФИО')+thS('number','Номер')+'<th>MAC</th><th>IP</th>'+thS('date','Дата')+'<th>Кабинет</th>'+(canM?'<th class="act-cell"></th>':'')+'</tr></thead><tbody>'+
     list.map(r=>{
-      const fio=r.fio?'<b>'+esc(r.fio)+'</b>':'<span class="muted">—</span>';
+      const fio=r.fio?esc(r.fio):'<span class="muted">—</span>';
       const num=r.number?'<b>'+esc(r.number)+'</b>':'<span class="muted">—</span>';
       const ipBtn='<button class="btn ghost sm" data-ip="'+esc(r.ip||'')+'" style="font-family:ui-monospace,Consolas,monospace">'+esc(r.ip||'—')+'</button>';
       const macBtn=r.mac?('<button class="btn ghost sm" data-mac="'+esc(r.mac)+'" style="font-family:ui-monospace,Consolas,monospace" title="Клик — скопировать MAC">'+esc(r.mac)+'</button>'):'<span class="muted">—</span>';
