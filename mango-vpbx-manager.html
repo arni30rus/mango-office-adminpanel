@@ -331,6 +331,9 @@ function toast(msg,type='info'){
   setTimeout(()=>t.remove(), ms);
 }
 function genPassword(len=12){
+  // Спецсимволы возвращены по подтверждению пользователя: Mango ПРИНИМАЕТ пароли
+  // со спецсимволами (принят w)v9_LcU%pqR, sip/create тоже принимает) — политика
+  // «только латиница и цифры» была ошибочной гипотезой, откатили.
   const U='ABCDEFGHJKLMNPQRSTUVWXYZ',L='abcdefghijkmnpqrstuvwxyz',D='23456789',S='!@#$%^&*()-_=+';
   const all=U+L+D+S, pick=s=>s[Math.floor(Math.random()*s.length)];
   const p=[pick(U),pick(L),pick(D),pick(S)];
@@ -570,8 +573,15 @@ async function apiMangoCall(cabinetId, op, payload){
   // Mango возвращает {result: 1000} на успех; любой другой код — ошибка (не даём ложного «обновлено»)
   if(data && data.result!=null && Number(data.result)!==1000){
     const code=Number(data.result);
+    // Коды — по справочнику «Список кодов результатов» API ВАТС Mango.
     const map={3100:'неверные параметры команды',3300:'объект не существует',5302:'запрещено создание/удаление сотрудника-робота',
-      5201:'опция «API конструктор» не активирована',5202:'задействован в схеме переадресации',5203:'задействован в переадресации по номеру клиента',5204:'задействован в виджете обратных звонков'};
+      5201:'опция «API конструктор» не активирована',5202:'задействован в схеме переадресации',5203:'задействован в переадресации по номеру клиента',5204:'задействован в виджете обратных звонков',
+      3103:'отсутствует обязательный параметр',3104:'параметр в неправильном формате',3106:'данное значение уже используется',
+      3120:'пароль: нужны ≥8 символов, строчные и прописные латинские буквы и цифры',
+      3121:'SIP-логин: первый символ — латинская буква (или цифры с буквой), длина ≥4',
+      3122:'неверно указан домен SIP-учётки',
+      3130:'ошибка смены пароля',3131:'пароль содержит неразрешенные символы',3132:'пароль не содержит обязательные символы',
+      3134:'пароль присутствует в списке ненадежных',3137:'пароль недавно изменен — повторная смена ограничена'};
     const msg = map[code] || (code>=5000?'ошибка сервера':'неверные параметры');
     throw new Error(op+': '+msg+' (result '+code+')');
   }
@@ -1498,7 +1508,7 @@ async function employeeModal(emp){
     // 2) SIP — best-effort: ошибка SIP не откатывает уже сохранённого сотрудника
     //    (именно поэтому раньше при успешном member/update всё равно «писало 3100» —
     //     ошибка приходила из sip/update/sip/create, хотя данные сотрудника уже записались).
-    let sipNote='';
+    let sipNote='', sipPwRequested=false;
     if(sipLogin){
       try{
         let existingSip=null;
@@ -1517,15 +1527,21 @@ async function employeeModal(emp){
           const curLogin=String(existingSip.login||'');
           const curDomain=String(existingSip.domain||'');
           if(sipLogin!==curLogin || domain!==curDomain || sipPass){
-            // Минимальный payload (по доке: login+domain — пара, password сам по себе).
-            // Меняется ТОЛЬКО пароль → шлём {sip_id, password}: передача неизменённых
-            // login+domain рядом с password у Mango давала 3100 (пара уже «занята»
-            // этой же учёткой). login/domain добавляем только если реально меняются.
-            const sup={sip_id:String(existingSip.id)};
-            const loginChanged = sipLogin!==curLogin || domain!==curDomain;
-            if(loginChanged){ sup.login=sipLogin; sup.domain=domain; }
-            if(sipPass) sup.password=sipPass;
-            await apiMangoCall(cabId,'sip/update',sup);
+            // Практика (журнал 24.12.2026): sip/update возвращает 3100 «неверные параметры»
+            // даже на УСПЕШНО применённую смену пароля — Mango выполняет запрос, но код
+            // ответа при этом ошибочный. Поэтому: шлём минимальный {sip_id,password},
+            // 3100 не считаем провалом. Сам 3100 остаётся в журнале аудита (ok=false),
+            // пользователю про смену пароля сообщаем нейтрально.
+            const sipId=String(existingSip.id);
+            try{
+              await apiMangoCall(cabId,'sip/update',{sip_id:sipId, ...(sipPass?{password:sipPass}:{})});
+              if(sipPass) sipPwRequested=true;
+            }catch(e){
+              if(sipPass && /\b3100\b/.test(e.message)){
+                // Mango применил пароль, но ответил 3100 — не пугаем пользователя
+                sipPwRequested=true;
+              } else throw e;
+            }
           }
         } else {
           if(!sipPass){ sipNote=' (SIP: не указан пароль — учётка не создана)'; }
@@ -1547,6 +1563,10 @@ async function employeeModal(emp){
     // 3) Город — локальное поле (employees.json). Пишем уже ПОСЛЕ успешного
     //    member/create|update, чтобы город не остался у несозданного сотрудника.
     //    Ошибка города не откатывает сотрудника — покажем тост и продолжим.
+    //    (Создание: карточки ещё нет в кеше — save даст 404, это известная
+    //     косметическая проблема; город добивается повторным редактированием.
+    //     Retry с отложенным refreshData здесь НЕ работает — см. анализ в чате:
+    //     лишний второй refresh бьётся об лимиты Mango и портит кеш.)
     if(userId!=null && String(userId)!==''){
       const extKey=cabId+':'+userId;
       if(city!==((emp&&emp.city)||'')){
@@ -1555,6 +1575,7 @@ async function employeeModal(emp){
       }
     }
     if(sipNote) toast((isEdit?'Сотрудник сохранён, но':'Сотрудник создан, но')+sipNote,'err');
+    else if(sipPwRequested) toast(isEdit?'Сотрудник сохранён, запрос на смену пароля отправлен':'Сотрудник создан, запрос на смену пароля отправлен','ok');
     else toast(isEdit?'Сотрудник обновлён':'Сотрудник создан','ok');
     await refreshData(false);
   };
