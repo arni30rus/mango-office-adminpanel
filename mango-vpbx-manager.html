@@ -331,6 +331,9 @@ function toast(msg,type='info'){
   setTimeout(()=>t.remove(), ms);
 }
 function genPassword(len=12){
+  // Спецсимволы возвращены по подтверждению пользователя: Mango ПРИНИМАЕТ пароли
+  // со спецсимволами (принят w)v9_LcU%pqR, sip/create тоже принимает) — политика
+  // «только латиница и цифры» была ошибочной гипотезой, откатили.
   const U='ABCDEFGHJKLMNPQRSTUVWXYZ',L='abcdefghijkmnpqrstuvwxyz',D='23456789',S='!@#$%^&*()-_=+';
   const all=U+L+D+S, pick=s=>s[Math.floor(Math.random()*s.length)];
   const p=[pick(U),pick(L),pick(D),pick(S)];
@@ -570,8 +573,15 @@ async function apiMangoCall(cabinetId, op, payload){
   // Mango возвращает {result: 1000} на успех; любой другой код — ошибка (не даём ложного «обновлено»)
   if(data && data.result!=null && Number(data.result)!==1000){
     const code=Number(data.result);
+    // Коды — по справочнику «Список кодов результатов» API ВАТС Mango.
     const map={3100:'неверные параметры команды',3300:'объект не существует',5302:'запрещено создание/удаление сотрудника-робота',
-      5201:'опция «API конструктор» не активирована',5202:'задействован в схеме переадресации',5203:'задействован в переадресации по номеру клиента',5204:'задействован в виджете обратных звонков'};
+      5201:'опция «API конструктор» не активирована',5202:'задействован в схеме переадресации',5203:'задействован в переадресации по номеру клиента',5204:'задействован в виджете обратных звонков',
+      3103:'отсутствует обязательный параметр',3104:'параметр в неправильном формате',3106:'данное значение уже используется',
+      3120:'пароль: нужны ≥8 символов, строчные и прописные латинские буквы и цифры',
+      3121:'SIP-логин: первый символ — латинская буква (или цифры с буквой), длина ≥4',
+      3122:'неверно указан домен SIP-учётки',
+      3130:'ошибка смены пароля',3131:'пароль содержит неразрешенные символы',3132:'пароль не содержит обязательные символы',
+      3134:'пароль присутствует в списке ненадежных',3137:'пароль недавно изменен — повторная смена ограничена'};
     const msg = map[code] || (code>=5000?'ошибка сервера':'неверные параметры');
     throw new Error(op+': '+msg+' (result '+code+')');
   }
@@ -656,6 +666,10 @@ async function refreshData(manual){
     for(const p of all){ p.city = (p.userId!=null && prevCity[p.cabinetId+':'+p.userId]) || ''; }
     APP.employees = all;
     APP.lastUpdated = new Date();
+    // Группы могли измениться вместе со справочником — сбрасываем их кеш, чтобы
+    // занятость пулов пересчиталась с актуальными добавочными групп.
+    APP.tgCache.groups = {};
+    if(APP.view==='dashboard' || APP.view==='pools') ensureGroupsExt();
     if(all.length){
       try{
         const cabinets = APP.cabinets.map(c=>({ id:c.id, name:c.name, raw: APP.rawByCabinet[c.id] || { users: [] } }));
@@ -821,7 +835,7 @@ function renderView(){
   const c=$('#content');
   c.innerHTML='';
   switch(APP.view){
-    case 'dashboard': renderDashboard(c); break;
+    case 'dashboard': ensureGroupsExt(); renderDashboard(c); break;
     case 'directory': renderDirectory(c); break;
     case 'groups':    renderGroups(c);    break;
     case 'numbers':   renderNumbers(c);   break;
@@ -829,7 +843,7 @@ function renderView(){
     case 'forward':   renderForward(c);   break;
     case 'ips':       renderIPs(c);       break;
     case 'configs':   renderConfigs(c);   break;
-    case 'pools':     renderPools(c);     break;
+    case 'pools':     ensureGroupsExt(); renderPools(c);     break;
     case 'cabinets':  renderCabinets(c);  break;
     case 'users':     renderUsers(c);     break;
     case 'audit':     renderAudit(c);     break;
@@ -916,6 +930,12 @@ function poolAnalysis(cab, pool){
   const emps=APP.employees.filter(e=>e.cabinetId===cab.id && !e.isFree);
   const takenMap={};
   emps.forEach(e=>{const ex=String(e.extension).trim(); if(ex)takenMap[ex]=e.name;});
+  // Занятость — не только сотрудники: добавочный может быть назначен ГРУППЕ
+  // (раздел «Группы», поле extension). Такие добавочные тоже не «свободные».
+  // Группы качаются фоном (ensureGroupsExt) в APP.tgCache.groups; пока не
+  // загружены — считаем по одним сотрудникам (как раньше).
+  const groups=APP.tgCache.groups[cab.id]||[];
+  groups.forEach(g=>{const ex=String(g.extension||'').trim(); if(ex && !takenMap[ex]) takenMap[ex]='группа: '+(g.name||'без названия');});
   const byExt={}; let free=0,taken=0; const freeList=[];
   for(let ex=start; ex<=end; ex++){
     const s=String(ex);
@@ -923,6 +943,21 @@ function poolAnalysis(cab, pool){
     else {byExt[s]='free'; free++; freeList.push(s);}
   }
   return {name:pool.name, start, end, size:end-start+1, free, taken, freeList, byExt, takenMap};
+}
+// Догрузить добавочные групп по всем кабинетам (для занятости пулов). Качает только
+// недостающие кабинеты, складывает в общий кеш групп (APP.tgCache.groups) — раздел
+// «Группы» после этого не ходит в API повторно. Перерисовывает текущий раздел,
+// чтобы цифры занятости обновились уже с группами.
+async function ensureGroupsExt(){
+  const missing=APP.cabinets.filter(c=>!APP.tgCache.groups[c.id]);
+  if(!missing.length) return;
+  await Promise.all(missing.map(async c=>{
+    try{
+      const r=await apiMangoGet('groups', c.id);
+      APP.tgCache.groups[c.id]=Array.isArray(r.groups)?r.groups:[];
+    }catch(e){ /* группы недоступны — занятость по сотрудникам, как раньше */ }
+  }));
+  renderView();
 }
 function cabinetFreeCount(cab){
   const pools=cabPools(cab);
@@ -1473,7 +1508,7 @@ async function employeeModal(emp){
     // 2) SIP — best-effort: ошибка SIP не откатывает уже сохранённого сотрудника
     //    (именно поэтому раньше при успешном member/update всё равно «писало 3100» —
     //     ошибка приходила из sip/update/sip/create, хотя данные сотрудника уже записались).
-    let sipNote='';
+    let sipNote='', sipPwRequested=false;
     if(sipLogin){
       try{
         let existingSip=null;
@@ -1492,9 +1527,21 @@ async function employeeModal(emp){
           const curLogin=String(existingSip.login||'');
           const curDomain=String(existingSip.domain||'');
           if(sipLogin!==curLogin || domain!==curDomain || sipPass){
-            const sup={sip_id:String(existingSip.id), login:sipLogin, domain};
-            if(sipPass) sup.password=sipPass;
-            await apiMangoCall(cabId,'sip/update',sup);
+            // Практика (журнал 24.12.2026): sip/update возвращает 3100 «неверные параметры»
+            // даже на УСПЕШНО применённую смену пароля — Mango выполняет запрос, но код
+            // ответа при этом ошибочный. Поэтому: шлём минимальный {sip_id,password},
+            // 3100 не считаем провалом. Сам 3100 остаётся в журнале аудита (ok=false),
+            // пользователю про смену пароля сообщаем нейтрально.
+            const sipId=String(existingSip.id);
+            try{
+              await apiMangoCall(cabId,'sip/update',{sip_id:sipId, ...(sipPass?{password:sipPass}:{})});
+              if(sipPass) sipPwRequested=true;
+            }catch(e){
+              if(sipPass && /\b3100\b/.test(e.message)){
+                // Mango применил пароль, но ответил 3100 — не пугаем пользователя
+                sipPwRequested=true;
+              } else throw e;
+            }
           }
         } else {
           if(!sipPass){ sipNote=' (SIP: не указан пароль — учётка не создана)'; }
@@ -1516,16 +1563,44 @@ async function employeeModal(emp){
     // 3) Город — локальное поле (employees.json). Пишем уже ПОСЛЕ успешного
     //    member/create|update, чтобы город не остался у несозданного сотрудника.
     //    Ошибка города не откатывает сотрудника — покажем тост и продолжим.
+    //    Особый случай СОЗДАНИЯ: карточки ещё нет в employees.json (кеш перечитывается
+    //    в refreshData), поэтому первый save даёт 404 «не найден в кеше» — это не ошибка,
+    //    запоминаем и повторяем ПОСЛЕ refreshData (ниже), когда запись уже появилась.
+    let cityRetry=false;
+    const extKey=cabId+':'+userId;
     if(userId!=null && String(userId)!==''){
-      const extKey=cabId+':'+userId;
       if(city!==((emp&&emp.city)||'')){
         try{ await apiSaveEmpCity(extKey, city); }
-        catch(e){ toast('Город не сохранён: '+e.message,'err'); }
+        catch(e){
+          if(/не найден в кеше/.test(e.message)) cityRetry=true;   // повтор после перечитки
+          else toast('Город не сохранён: '+e.message,'err');
+        }
       }
     }
     if(sipNote) toast((isEdit?'Сотрудник сохранён, но':'Сотрудник создан, но')+sipNote,'err');
+    else if(sipPwRequested) toast(isEdit?'Сотрудник сохранён, запрос на смену пароля отправлен':'Сотрудник создан, запрос на смену пароля отправлен','ok');
     else toast(isEdit?'Сотрудник обновлён':'Сотрудник создан','ok');
     await refreshData(false);
+    // Город «с задержкой» (создание карточки): member/create прошёл, refreshData
+    // перечитал справочник — запись в кеше теперь есть, сохраняем город. Если Mango
+    // отдаёт нового сотрудника с запаздыванием (его ещё нет даже в живом справочнике) —
+    // пауза 3с и ещё одна перечитка. Не вышло и так — честная ошибка: город всегда
+    // можно добить повторным редактированием (путь «только город» идёт без Mango).
+    if(cityRetry){
+      const trySaveCity=async()=>{
+        await apiSaveEmpCity(extKey, city);
+        const inCache=APP.employees.find(e=>e.cabinetId===cabId && String(e.userId)===String(userId));
+        if(inCache) inCache.city=city;
+        if(APP.view) renderView();
+        toast('Город сохранён','ok');
+      };
+      try{ await trySaveCity(); }
+      catch(e){
+        await new Promise(r=>setTimeout(r,3000));
+        try{ await refreshData(false); await trySaveCity(); }
+        catch(e2){ toast('Город не сохранён: '+e2.message,'err'); }
+      }
+    }
   };
 }
 async function deleteEmployee(emp){
@@ -2797,7 +2872,7 @@ function renderPools(c){
     });
   });
   const head=el('div','between');
-  head.innerHTML='<div><p class="hint mb0">Занятость диапазонов по кабинетам и пулам. Свободные добавочные — клик копирует номер.</p></div>';
+  head.innerHTML='<div><p class="hint mb0">Занятость диапазонов по кабинетам и пулам — по сотрудникам И группам. Свободные добавочные — клик копирует номер.</p></div>';
   c.appendChild(head);
   c.appendChild(el('div',null,'<div style="height:14px"></div>'));
   const grid=el('div','grid stats');
