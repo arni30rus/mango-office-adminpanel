@@ -1,37 +1,4 @@
-/* =========================================================================
- * mango-proxy-server.js — однофайловый прокси/бэкенд для mango-vpbx-manager.html
- *
- * Без внешних зависимостей: только встроенные модули Node (http, crypto, fs,
- * path). Требуется Node.js 18+ (используется глобальный fetch).
- *
- * Что делает:
- *   1. Отдаёт HTML-фронтенд на GET / (та же папка, что и этот скрипт).
- *   2. Хранит пользователей приложения и кабинеты Mango в JSON-файле
- *      (mango-proxy-data.json рядом со скриптом). Пароли хешируются (sha256
- *      от случайной соли + пароль).
- *   3. RBAC: admin / manager.
- *        admin   — всё: кабинеты (вкл. api_key/salt/domain), пользователи,
- *                  сотрудники, SIP, журнал.
- *        manager — пулы кабинетов (только диапазоны), сотрудники, SIP.
- *                  Не видит api_key/salt/domain-редактирование, журнал, пользователей.
- *      Сессии — bearer-токены в памяти (TTL 8 ч).
- *   4. Подписывает и проксирует запросы к Mango Office:
- *        sign = sha256(vpbx_api_key + json + vpbx_api_secret)
- *        тело: vpbx_api_key=<..>&sign=<..>&json=<..>  (form-urlencoded)
- *      Поддерживаемые endpoint'ы Mango: config/users/request, roles,
- *      incominglines, domains, sips, groups, schemas, forwarding/numbers,
- *      member/create|update|delete, sip/create|update|delete,
- *      group/create|update|delete, schema/set,
- *      forwarding/number/add|change|remove.
- *   5. Журнал аудита (audit.log, JSONL): входы, CRUD пользователей/кабинетов,
- *      CRUD сотрудников/SIP, очистка журнала. Чтение/скачивание/очистка —
- *      только admin.
- *
- * Запуск:
- *   node mango-proxy-server.js            # порт 3000
- *   PORT=8080 node mango-proxy-server.js  # свой порт
- * Затем открыть http://localhost:3000/  (логин по умолчанию admin / admin)
- * ========================================================================= */
+/* ---------- mango-proxy-server.js — однофайловый прокси/бэкенд для mango-vpbx-manager.html ---------- */
 'use strict';
 
 const http = require('http');
@@ -51,28 +18,16 @@ const AUDIT_FILE = path.join(HERE, 'audit.log');
 const SESSION_TTL = 8 * 60 * 60 * 1000; // 8 часов
 
 // URL API Mango Office. По умолчанию — прод-адрес, в проде НЕ меняется.
-// Переменная оставлена для: тестов на локальном stub (MANGO_BASE=http://localhost:PORT/vpbx/),
-// смены хоста API Mango или прокси/зеркала в контуре компании.
 const MANGO_BASE = process.env.MANGO_BASE || 'https://app.mango-office.ru/vpbx/';
 
 // Каталог для автопровижена телефонов (TFTP/HTTP). Сюда пишутся <MAC>.cfg.
-// По умолчанию /data/tftp — стандартный корень tftpd-hpa/dnsmasq в проде.
-// Для стенда/тестов задайте TFTP_DIR=/tmp/tftptest (или другой доступный путь).
 const TFTP_DIR = process.env.TFTP_DIR || '/data/tftp';
 // Лог tftpd-hpa (через rsyslog, см. README). Отсюда читаем RRQ-запросы <MAC>.cfg,
-// чтобы собрать таблицу «номер → MAC → IP → дата» (раздел «IP-адреса»).
-// На стенде задайте TFTP_LOG=/tmp/tftpdtest.log (или другой доступный путь).
 const TFTP_LOG = process.env.TFTP_LOG || '/var/log/tftpd.log';
 // Кэш-таблица IP-телефонов. При обновлении сливается с логом (старые записи не удаляются).
 const TFTP_IPS_FILE = path.join(HERE, 'tftp-ips.json');
 const EMP_FILE = path.join(HERE, 'employees.json'); // кеш справочника: плоский нормализованный список (см. normalizeMangoUsers)
 // Расписание планировщика (см. startScheduler): список значений «HH:MM» через запятую.
-// ПУСТОЕ значение (EMP_REFRESH_AT="") полностью отключает это обновление.
-// EMP_REFRESH_AT — обновление employees.json (по умолчанию раз в сутки, 01:00);
-// IPS_REFRESH_AT — обновление tftp-ips.json (по умолчанию 02:00 и 14:00).
-// Пример «каждый час»: EMP_REFRESH_AT=00:00,01:00,...,23:00
-// Пустое значение (EMP_REFRESH_AT="") — отключить обновление (см. parseSchedule).
-// Поэтому || -фолбэк здесь НЕ нужен: он бы превратил "" в дефолт.
 const EMP_REFRESH_AT = process.env.EMP_REFRESH_AT;
 const IPS_REFRESH_AT = process.env.IPS_REFRESH_AT;
 const EXT_FIELDS = [
@@ -88,9 +43,7 @@ const ROLES = {
   viewer:  { label: 'Гость (read-only)', canManageCabinets: false, canManageUsers: false, canManagePools: false, canManageEmployees: false, canRefresh: true, canViewAudit: false, canViewUsers: true, canManageHelp: false },
 };
 
-/* Текст справки по умолчанию (как readme). Подкладывается в data.help при первом
- * старте; затем администратор может свободно редактировать через раздел «Справка».
- * Хранится как обычный текст — переводы строк сохраняются. */
+// Текст справки по умолчанию (как readme). Подкладывается в data.help при первом
 const DEFAULT_HELP = [
   'Манго ВАТС — панель администрирования',
   '',
@@ -185,8 +138,7 @@ function visibleUsers(s, users) {
   return users.filter(u => u.user === s.user);
 }
 
-/* кабинеты: наружу отдаём без секретов (api_key/salt маскируются);
- * domain — не секрет, нужен фронту для автозаполнения SIP. */
+// кабинеты: наружу отдаём без секретов (api_key/salt маскируются);
 function publicCabinet(c) {
   return {
     id: c.id,
@@ -269,8 +221,7 @@ function clientIp(req) {
 }
 
 /* ----------------------------- журнал аудита ----------------------------- */
-/* JSONL: одна строка = один JSON. core-поля (ts/action/ip/user/role) не
- * перезаписываются extra. */
+// JSONL: одна строка = один JSON. core-поля (ts/action/ip/user/role) не
 function logAudit(s, action, extra, req) {
   try {
     const rec = { ts: new Date().toISOString(), action, ip: clientIp(req) };
@@ -317,12 +268,7 @@ function distinctAuditValues(rows, key) {
 }
 
 /* ----------------------------- TFTP: таблица IP-телефонов ----------------------------- */
-/* Разбор лога tftpd-hpa (rsyslog): ищем строки RRQ для файлов <MAC>.cfg и собираем
- * таблицу { mac, ip, number, date }. Запросы y000000000000.cfg (общий конфиг Yealink),
- * SEP<MAC>.xml.cnf (Cisco) и прочее — игнорируем (фильтр «ровно 12 hex + .cfg»).
- * Номер берём из файла <TFTP_DIR>/<MAC>.cfg (account.1.label, запас — user_name/auth_name).
- * Если файла нет (телефон настроен вручную, без нашего конфига) — number пусто.
- * По MAC оставляем самую свежую запись (последний IP и дату обращения). */
+// Разбор лога tftpd-hpa (rsyslog): ищем строки RRQ для файлов <MAC>.cfg и собираем
 const MONTHS = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };
 function syslogToDate(header) {
   if (!header) return null;
@@ -333,8 +279,6 @@ function syslogToDate(header) {
     return isNaN(d.getTime()) ? null : d;
   }
   // header вида "Dec  8 10:23:45" (год в syslog нет — подставляем текущий,
-  // откатываясь на прошлый год, если месяц «новее» текущего — лог может быть
-  // за конец декабря, а сейчас январь)
   const m = /^(\w{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})/.exec(header);
   if (!m) return null;
   const mon = MONTHS[m[1].toLowerCase()];
@@ -355,15 +299,11 @@ function writeTftpIpsCache(cache) {
   fs.renameSync(tmp, TFTP_IPS_FILE);
 }
 // Кеш справочника сотрудников для мгновенного показа при входе в раздел.
-// Mango API не отдаёт пароли (sip_password, пароль ЛК) — в нормализованных данных
-// их нет; на всякий случай перед записью вычищаем любые ключи-секреты.
 function readEmpCache() {
   try { return JSON.parse(fs.readFileSync(EMP_FILE, 'utf8')); }
   catch (e) { return { employees: [], refreshedAt: null }; }
 }
 // Нормализация сырого ответа Mango config/users/request в плоский список сотрудников.
-// Единый формат кеша employees.json: фронт кладёт таблицу напрямую, без повторной
-// нормализации. city — локальное поле (не из Mango), подставляется из прежнего файла.
 function normalizeMangoUsers(rawUsers, cabinetId, cabinetName, cityOf){
   const out = [];
   const list = Array.isArray(rawUsers)?rawUsers:(rawUsers && rawUsers.users?rawUsers.users:[]);
@@ -454,12 +394,6 @@ function setEmpCity(key, city){
   return true;
 }
 // Из конфига телефона (<mac>.cfg) берём «номер» (account.1.label → user_name → auth_name),
-// «ФИО» (account.1.display_name — как его видят вызывающие, Yealink отдаёт в DISPLAED_NAME;
-// запас — account.1.display_name) и SIP-сервер (account.1.sip_server_host /
-// sip_server.1.address / .domain). sipHost отдаём фронту как есть (нижний регистр,
-// без порта): кабинет фронт определяет отдельно — по SIP-колонке сотрудников (домен
-// после @ в e.sips[0] → кабинет). Возвращает {number, fio, sipHost} или null,
-// если файла конфига нет (телефон настроен вручную).
 function readPhoneInfo(mac) {
   const file = path.join(TFTP_DIR, mac + '.cfg');
   let raw;
@@ -481,12 +415,6 @@ function readPhoneInfo(mac) {
   return { number, fio, sipHost };
 }
 // Телефон (Yealink) запрашивает конфиг именно в нижнем регистре: <mac>.cfg.
-// Поэтому регулярка ловит только lowercase-12-hex — это заодно отсекает y000000000000.cfg
-// (общий конфиг Yealink), SEP<MAC>.xml.cnf (Cisco) и прочие не-MAC запросы.
-// Лог читаем только за последние 3 недели (автопровижн раз в 2 недели — запас в неделю);
-// для одинакового MAC оставляем САМУЮ СВЕЖУЮ запись (последний IP и дату). Дубликаты по
-// номеру в разных кабинетах не схлопываются: это разные телефоны (разные MAC) → разные строки,
-// а колонку «Кабинет» фронт достраивает по SIP-домену (домен после @ в e.sips[0] сотрудника).
 const IPS_MAX_AGE_MS = 21 * 86400000; // 3 недели
 function tftpLogExists() { try { fs.statSync(TFTP_LOG); return true; } catch (e) { return false; } }
 function parseTftpLogItems() {
@@ -521,8 +449,6 @@ function parseTftpLogItems() {
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));   // свежие сверху
 }
 // Снимок таблицы для фронта: читаем JSON-кеш (мгновенно, лог не трогаем). Если кеш пуст
-// и TFTP-лог доступен — автоматически парсим лог один раз, чтобы таблица была видна сразу
-// при первом входе в раздел, без нажатия «Обновить».
 function getIpsSnapshot() {
   const logPresent = tftpLogExists();
   const c = readTftpIpsCache();
@@ -542,8 +468,6 @@ function getIpsSnapshot() {
 function refreshIpsCache() {
   const fresh = parseTftpLogItems() || [];
   // Слияние вместо полной замены: записи, которых больше нет в логе (в т.ч. после
-  // ротации лога), СОХРАНЯЕМ — их удаляют только кнопки «Очистить …». Из лога
-  // берём свежие IP/дату для каждого MAC.
   const prev = readTftpIpsCache();
   const prevItems = Array.isArray(prev.items) ? prev.items : [];
   const merged = new Map();
@@ -600,10 +524,6 @@ async function mangoCall(cabinet, endpoint, jsonObj) {
   form.append('json', json);
 
   // Сетевые сбои до Mango (обрыв соединения, таймаут DNS, 502/503/504 от их балансировщика)
-  // — не редкость при параллельной работе нескольких админов: каждый «↻ Обновить» бьёт
-  // в config/users/request по всем кабинетам, и Mango лимитирует соединения.
-  // Поэтому: таймаут на каждый заход + до 3 попыток с паузой 1с/2с. HTTP 4xx и коды
-  // ошибок в самом ответе не ретраим — это осмысленные ответы, а не сбои сети.
   const ATTEMPTS = 3, TIMEOUT_MS = 30000;
   let lastErr = null;
   for (let i = 1; i <= ATTEMPTS; i++) {
@@ -653,14 +573,9 @@ function mangoNetMsg(e){
 }
 function sleep(ms){ return new Promise(r => setTimeout(r, ms)); }
 // Команда на IP-телефон (Yealink и др.): эквивалент
-//   curl -k "https://login:password@IP/servlet?key=Reboot"   (или key=AutoP / key=Reset)
-// Браузер не может сам стучаться на https телефона с самоподписанным сертификатом
-// (mixed content / CORS / ошибка сертификата), поэтому запрос идёт через прокси.
 async function phoneAction(ip, login, password, action){
   const auth = Buffer.from(login + ':' + password).toString('base64');
   // Ключ не кодируем: телефон Yealink ждёт literal «=» в составных ключах
-  // (AlwaysFwdOn=1001, NoAnswFwdOn=1001=24); encodeURIComponent превратил бы «=» в %3D.
-  // Безопасно: action/key проходит white-list валидацию в роутах /api/phones/action|forward.
   const url = 'https://' + ip + '/servlet?key=' + action;
   return new Promise((resolve, reject) => {
     const r = https.request(url, {
@@ -718,8 +633,6 @@ function deriveTarget(p){
 }
 async function mangoRequestUsers(cabinet) {
   // Single-flight: если N админов одновременно жмут «↻ Обновить», все их запросы
-  // config/users/request по одному кабинету сливаются в один реальный поход в Mango,
-  // остальные ждут и получают тот же результат. Против лимитов Mango (HTTP 429/код 4290).
   const key = 'users:' + cabinet.id;
   const inflight = USERS_INFLIGHT.get(key);
   if (inflight) return inflight;
@@ -737,9 +650,6 @@ async function mangoRequestUsers(cabinet) {
 }
 const USERS_INFLIGHT = new Map();
 // Фоновое обновление кеша справочника (employees.json): обходит все кабинеты
-// из конфига, запрашивает у Mango config/users/request и пишет в employees.json
-// ПЛОСКИЙ нормализованный список (города переносятся из прежнего файла — writeEmpCache).
-// Используется планировщиком (01:00) и роутом /api/employees/refresh.
 async function refreshEmpCacheJob(){
   const data = loadData();
   const out = [];
@@ -1038,8 +948,6 @@ async function apiRoute(req, res, parsed) {
     return send(res, 200, { ok: true });
   }
   // GET /api/configs/get?mac=<12hex> — прочитать текст <MAC>.cfg из TFTP_DIR для
-  // редактирования в разделе «Телефоны» (кнопка «Редактировать конфиг»).
-  // 404 «файл не найден», если телефон настроен вручную (в логе RRQ есть, файла нет).
   if (p === '/api/configs/get' && method === 'GET') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
@@ -1072,9 +980,6 @@ async function apiRoute(req, res, parsed) {
   }
 
   // IP-адреса телефонов: таблица {mac, ip, number, date} из JSON-кеша (мгновенно).
-  // Если кеш пуст и TFTP-лог доступен — парсим лог один раз при первом обращении,
-  // чтобы таблица была видна сразу при входе в раздел (без кнопки «Обновить»).
-  // Доступен любому авторизованному пользователю (статусная информация, как дашборд).
   if (p === '/api/ips' && method === 'GET') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     return send(res, 200, getIpsSnapshot());
@@ -1109,9 +1014,6 @@ async function apiRoute(req, res, parsed) {
   }
 
   // IP: команда на телефон (Reboot / AutoP / Reset). Только администратор/модератор.
-  // Тело: { ip, login, password, action:'Reboot'|'AutoP'|'Reset' }. Пароль в аудит не пишется.
-  // Запрос идёт через прокси (phoneAction), т.к. браузер не может сам дёрнуть
-  // https телефона с самоподписанным сертификатом (эквивалент curl -k).
   if (p === '/api/phones/action' && method === 'POST') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
@@ -1133,11 +1035,6 @@ async function apiRoute(req, res, parsed) {
   }
 
   // Назначить переадресацию на IP-телефоне (Yealink и др.): эквивалент
-  //   curl -k "https://login:password@IP/servlet?key=AlwaysFwdOn=1001"   (и т.п.)
-  // Тело: { ip, login, password, key }. key — один из:
-  //   AlwaysFwdOn=<num> | AlwaysFwdOff | BusyFwdOn=<num> | BusyFwdOff |
-  //   NoAnswFwdOn=<num>=<sec> | NoAnswFwdOff.  Пароль в аудит не пишется.
-  // Фронтенд при типе «Все» + Отключить шлёт 3 запроса подряд (Always/Busy/NoAnsw Off).
   if (p === '/api/phones/forward' && method === 'POST') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
@@ -1172,9 +1069,6 @@ async function apiRoute(req, res, parsed) {
   }
 
   // Кеш справочника сотрудников (employees.json): мгновенный показ при входе в раздел.
-  // Формат — плоский нормализованный список { employees:[{...city}], refreshedAt }.
-  // GET — любой авторизованный; POST — фронт пишет кеш после успешного обновления
-  // (города при этом переносятся из прежнего файла, чтобы не затираться).
   if (p === '/api/employees/cache' && method === 'GET') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     return send(res, 200, readEmpCache());
@@ -1186,8 +1080,6 @@ async function apiRoute(req, res, parsed) {
     return send(res, 200, { ok: true });
   }
   // Город — локальное поле сотрудника (живёт в employees.json, в Mango НЕ отправляется).
-  // POST точечно меняет city в кеше: { key: "cabinetId:userId", city }.
-  // Права — как на правку сотрудника (canManageEmployees).
   if (p === '/api/employees/city' && method === 'POST') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
@@ -1313,13 +1205,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-/* Планировщик фонового обновления JSON-кешей (без захода в веб-интерфейс).
-   Расписание задаётся переменными окружения EMP_REFRESH_AT / IPS_REFRESH_AT —
-   список «HH:MM» через запятую, время локальное (таймзона сервера).
-   По умолчанию: сотрудники — 01:00; IP-таблица — 02:00 и 14:00.
-   ПУСТАЯ переменная (EMP_REFRESH_AT="") отключает соответствующее обновление.
-   Если сервер перезапущен в момент слота — запуск пропускается до следующего
-   слота (дедуп по календарной дате). Файлы актуальны для внешних скриптов. */
+// Планировщик фонового обновления JSON-кешей (без захода в веб-интерфейс).
 function parseSchedule(v, def){
   // Пустое значение — осознанное отключение: дефолт НЕ подставляется.
   if(v != null && String(v).trim()==='') return [];
