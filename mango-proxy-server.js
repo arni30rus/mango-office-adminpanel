@@ -304,7 +304,7 @@ function readEmpCache() {
   catch (e) { return { employees: [], refreshedAt: null }; }
 }
 // Нормализация сырого ответа Mango config/users/request в плоский список сотрудников.
-function normalizeMangoUsers(rawUsers, cabinetId, cabinetName, cityOf){
+function normalizeMangoUsers(rawUsers, cabinetId, cabinetName, cityOf, sipIdOf){
   const out = [];
   const list = Array.isArray(rawUsers)?rawUsers:(rawUsers && rawUsers.users?rawUsers.users:[]);
   for(const u of list||[]){
@@ -341,6 +341,7 @@ function normalizeMangoUsers(rawUsers, cabinetId, cabinetName, cityOf){
         status: n.status||'off',
       })),
       city: cityOf(cabinetId, g.user_id),   // локальное поле: Mango его не знает и не перезатирает
+      sipId: sipIdOf ? (sipIdOf(cabinetId, g.user_id) || '') : '',   // справочный sip_id (обновляется из /vpbx/sips)
     };
     if(nums.length===0){emp.anyStatus='none';}
     else if(nums.some(n=>n.status==='on')){emp.anyStatus='on';}
@@ -363,21 +364,51 @@ function stripSecrets(obj){
   }
   return obj;
 }
-// Запись кеша:employees = плоский нормализованный список. Города переносятся из
-// уже сохранённого файла (локальные поля), чтобы обновление справочника их не затирало.
+// Запись кеша:employees = плоский нормализованный список. Локальные/справочные поля
+// (city, sipId) переносятся из прежнего файла, чтобы обновление справочника их не затирало.
 function writeEmpCache(cabinets) {
   const prev = readEmpCache();
-  const prevCity = {};
-  for(const e of (prev.employees||[])){ if(e.userId!=null && e.city) prevCity[e.cabinetId+':'+e.userId]=e.city; }
+  const prevCity = {}, prevSipId = {};
+  for(const e of (prev.employees||[])){
+    if(e.userId==null) continue;
+    const k = e.cabinetId+':'+e.userId;
+    if(e.city) prevCity[k]=e.city;
+    if(e.sipId) prevSipId[k]=e.sipId;
+  }
   const cityOf = (cabId, uid) => (uid!=null && prevCity[cabId+':'+uid]) || '';
+  const sipIdOf = (cabId, uid) => (uid!=null && prevSipId[cabId+':'+uid]) || '';
   const employees = [];
   for(const c of (Array.isArray(cabinets)?cabinets:[])){
-    employees.push(...normalizeMangoUsers(c.raw, c.id, c.name, cityOf));
+    employees.push(...normalizeMangoUsers(c.raw, c.id, c.name, cityOf, sipIdOf));
   }
   const cache = { employees: stripSecrets(employees), refreshedAt: new Date().toISOString() };
   const tmp = EMP_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(cache, null, 2), 'utf8');
   fs.renameSync(tmp, EMP_FILE);
+}
+// Точечное обновление sip_id в кеше (employees.json) без похода в Mango:
+// срез sips одного кабинета из живого запроса /vpbx/sips.
+function setEmpSipIds(cabinetId, sipsList){
+  const cache = readEmpCache();
+  const employees = Array.isArray(cache.employees) ? cache.employees : [];
+  const byUser = {};
+  for(const x of (Array.isArray(sipsList)?sipsList:[])){
+    if(x && x.user_id!=null && Array.isArray(x.sips) && x.sips.length && x.sips[0].id!=null){
+      byUser[String(x.user_id)] = String(x.sips[0].id);
+    }
+  }
+  let updated = 0;
+  for(const e of employees){
+    if(String(e.cabinetId)!==String(cabinetId)) continue;
+    const id = byUser[String(e.userId)] || '';
+    if((e.sipId||'') !== id){ e.sipId = id; updated++; }
+  }
+  if(updated){
+    const tmp = EMP_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ employees, refreshedAt: cache.refreshedAt || new Date().toISOString() }, null, 2), 'utf8');
+    fs.renameSync(tmp, EMP_FILE);
+  }
+  return updated;
 }
 // Точечное обновление города в кеше (employees.json) без похода в Mango:
 // находится запись cabinetId:userId и у неё меняется только поле city.
@@ -1091,6 +1122,19 @@ async function apiRoute(req, res, parsed) {
     logAudit(s, 'employees.city', { target: key, city: city || '(очищен)' + (okSet ? '' : ' (сотрудник не в кеше)') }, req);
     if (!okSet) return sendText(res, 404, 'Сотрудник не найден в кеше справочника');
     return send(res, 200, { ok: true });
+  }
+  // Справочный срез SIP-учёток кабинета (из живого запроса /vpbx/sips): обновляет
+  // sipId в employees.json. Операционные пути живые id не читают отсюда.
+  if (p === '/api/employees/sips' && method === 'POST') {
+    const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
+    if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
+    let body; try { body = await readBody(req); } catch (e) { return sendText(res, 400, e.message); }
+    const cabId = String((body && body.cabinet) || '');
+    const list = body && body.sips;
+    if (!cabId) return sendText(res, 400, 'Не указан cabinet');
+    if (!Array.isArray(list)) return sendText(res, 400, 'sips должен быть массивом (ответ /vpbx/sips: data)');
+    const updated = setEmpSipIds(cabId, list);
+    return send(res, 200, { ok: true, updated });
   }
   // Принудительное фоновое обновление кеша справочника (как делает планировщик в 01:00).
   if (p === '/api/employees/refresh' && method === 'POST') {

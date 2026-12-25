@@ -388,6 +388,7 @@ function normalizeMangoUsers(rawUsers, cabinetId, cabinetName){
         waitSec: n.wait_sec??null,
         status: n.status||'off',
       })),
+      city:'', sipId:'',   // локальные/справочные поля, заполняются из прежнего списка
     };
     if(nums.length===0){emp.anyStatus='none';}
     else if(nums.some(n=>n.status==='on')){emp.anyStatus='on';}
@@ -506,6 +507,27 @@ async function apiSaveEmpCity(key, city){
   const r = await fetch('/api/employees/city',{method:'POST',headers:authHeaders(),body:JSON.stringify({key, city})});
   if(!r.ok) throw new Error(await r.text());
   return await r.json();
+}
+// Справочный срез SIP-учёток кабинета (живой ответ /vpbx/sips) → sipId в employees.json.
+async function apiSaveEmpSips(cabinetId, sipsList){
+  const r = await fetch('/api/employees/sips',{method:'POST',headers:authHeaders(),body:JSON.stringify({cabinet:cabinetId, sips:sipsList})});
+  if(!r.ok) throw new Error(await r.text());
+  return await r.json();
+}
+// Обновить sipId в APP и в employees.json из живого ответа /vpbx/sips (best-effort).
+// Возвращает промис записи на сервер (ошибки глотаются).
+function applySipsToCache(cabId, sipsR){
+  try{
+    const arr=Array.isArray(sipsR&&sipsR.data)?sipsR.data:[];
+    const byUser={};
+    for(const x of arr){
+      if(x && x.user_id!=null && Array.isArray(x.sips) && x.sips.length && x.sips[0].id!=null)
+        byUser[String(x.user_id)]=String(x.sips[0].id);
+    }
+    for(const e of APP.employees){ if(String(e.cabinetId)===String(cabId)) e.sipId=byUser[String(e.userId)]||''; }
+    if(APP.view) renderView();
+    return apiSaveEmpSips(cabId, arr).catch(()=>{});
+  }catch(e){ return Promise.resolve(); }   // справочное поле — не критично
 }
 async function apiGetIps(){
   const r = await fetch('/api/ips',{headers:authHeaders()});
@@ -637,10 +659,20 @@ async function refreshData(manual){
         toast('Кабинет «'+c.name+'»: '+e.message,'err');
       }
     }
-    // Города — локальные поля: переносим из прежнего списка, чтобы живое обновление
-    const prevCity={};
-    for(const p of APP.employees){ if(p.userId!=null && p.city) prevCity[p.cabinetId+':'+p.userId]=p.city; }
-    for(const p of all){ p.city = (p.userId!=null && prevCity[p.cabinetId+':'+p.userId]) || ''; }
+    // Города и sipId — локальные/справочные поля: переносим из прежнего списка, чтобы живое обновление
+    // их не затирало.
+    const prevCity={}, prevSipId={};
+    for(const p of APP.employees){
+      if(p.userId==null) continue;
+      const k=p.cabinetId+':'+p.userId;
+      if(p.city) prevCity[k]=p.city;
+      if(p.sipId) prevSipId[k]=p.sipId;
+    }
+    for(const p of all){
+      const k=(p.userId!=null)?p.cabinetId+':'+p.userId:'';
+      p.city=(k&&prevCity[k])||'';
+      p.sipId=(k&&prevSipId[k])||'';
+    }
     APP.employees = all;
     APP.lastUpdated = new Date();
     // Группы могли измениться вместе со справочником — сбрасываем их кеш, чтобы
@@ -1039,6 +1071,12 @@ function renderFilters(c, opts){
     });
     wrap.appendChild(b);
   }
+  // Кнопка «обновить sip_id» (только admin): рядом с CSV в разделе Сотрудники.
+  if(opts.sipSync && roleCan('canManageCabinets')){
+    const b=btn('⟳','ghost sm',()=>syncSipIds());
+    b.title='Обновить sip_id (живой запрос по всем кабинетам)';
+    wrap.appendChild(b);
+  }
   c.appendChild(wrap);
 }
 function searchBox(){
@@ -1069,7 +1107,7 @@ function stat(lbl,val,cls,sub){
 function renderDirectory(c){
   // Панель фильтров стабильна — не перестраивается при поиске/смене страницы/сортировке,
   // поэтому курсор в строке поиска не теряется. Обновляется только #dirResults.
-  renderFilters(c,{status:true, city:true, csv:{
+  renderFilters(c,{status:true, city:true, sipSync:true, csv:{
     name:'spravochnik.csv',
     rows:()=>sortEmployees(filteredEmployees()).map(e=>({
       cabinet:e.cabinetName, extension:e.extension, name:e.name, sip:sipLabel(e),
@@ -1215,7 +1253,7 @@ async function employeeModal(emp){
          <button class="btn ghost sm" type="button" id="eLkGenPass" title="Сгенерировать пароль">🎲</button>
          <button class="btn ghost sm" type="button" id="eLkCpPass" title="Копировать пароль ЛК">📋</button></div></div>
      </div>
-     <div class="sub-h">SIP-учётка ${isEdit?'(привязана к сотруднику)':''}</div>
+      <div class="sub-h">SIP-учётка ${isEdit?'(привязана к сотруднику)':''}</div>
      <div class="row">
        <div class="field" style="flex:1.8"><label>${L('SIP-логин',!isEdit)}</label><div class="row" style="gap:8px;align-items:center">
          <input id="eSipLogin" style="flex:1" value="${esc(emp?sipLabel(emp).split('@')[0]:'')}" placeholder="sipLogin">
@@ -1458,10 +1496,10 @@ async function employeeModal(emp){
     let sipNote='';
     if(sipLogin){
       try{
-        let existingSip=null;
+        let existingSip=null, sipsR=null;
         if(isEdit){
           try{
-            const sipsR=await apiMangoGet('sips',cabId);
+            sipsR=await apiMangoGet('sips',cabId);
             const arr=Array.isArray(sipsR.data)?sipsR.data:[];
             const found=arr.find(x=>String(x.user_id)===String(userId));
             if(found && Array.isArray(found.sips) && found.sips.length) existingSip=found.sips[0];
@@ -1471,10 +1509,15 @@ async function employeeModal(emp){
           // sip/update — минимальный payload: sip_id и пароль.
           if(sipPass){
             await apiMangoCall(cabId,'sip/update',{sip_id:String(existingSip.id), password:sipPass});
+            applySipsToCache(cabId, sipsR);
           }
         } else {
           if(!sipPass){ sipNote=' (SIP: не указан пароль — учётка не создана)'; }
-          else { await apiMangoCall(cabId,'sip/create',{user_id:userId, login:sipLogin, domain, password:sipPass}); }
+          else {
+            await apiMangoCall(cabId,'sip/create',{user_id:userId, login:sipLogin, domain, password:sipPass});
+            // после create id свежий — перечитаем срез, чтобы кеш получил новый sipId
+            try{ applySipsToCache(cabId, await apiMangoGet('sips',cabId)); }catch(e){ /* справочное */ }
+          }
         }
       }catch(e){ sipNote=' (SIP: '+e.message+')'; }
     } else if(isEdit){
@@ -1485,21 +1528,36 @@ async function employeeModal(emp){
         const found=arr.find(x=>String(x.user_id)===String(userId));
         if(found && Array.isArray(found.sips) && found.sips.length){
           await apiMangoCall(cabId,'sip/delete',{sip_id:String(found.sips[0].id)});
+          applySipsToCache(cabId, sipsR);
         }
       }catch(e){ sipNote=' (SIP: '+e.message+')'; }
     }
     closeModal();
-    // 3) Город — локальное поле (employees.json). Пишем уже ПОСЛЕ успешного
-    if(userId!=null && String(userId)!==''){
+    // 3) Город — локальное поле (employees.json). Пишем уже ПОСЛЕ успешного Mango.
+    const cityChanged = city!==((emp&&emp.city)||'');
+    if(cityChanged && userId!=null && String(userId)!==''){
       const extKey=cabId+':'+userId;
-      if(city!==((emp&&emp.city)||'')){
+      if(isEdit){
         try{ await apiSaveEmpCity(extKey, city); }
         catch(e){ toast('Город не сохранён: '+e.message,'err'); }
+        // синхронизируем память: refreshData переносит city из APP.employees —
+        // без этого свежесохранённый город затирался бы устаревшим значением.
+        const self=APP.employees.find(e=>e.cabinetId===cabId && String(e.userId)===String(userId));
+        if(self) self.city=city;
+        if(emp) emp.city=city;
+      } else {
+        // новый сотрудник: в кеше его ещё нет (city → 404) — заглушка в памяти,
+        // город доедет через перенос, в файл запишем после refreshData.
+        APP.employees.push({cabinetId:cabId, userId:String(userId), city});
       }
     }
     if(sipNote) toast((isEdit?'Сотрудник сохранён, но':'Сотрудник создан, но')+sipNote,'err');
     else toast(isEdit?'Сотрудник обновлён':'Сотрудник создан','ok');
     await refreshData(false);
+    // новый сотрудник: теперь он в кеше — досписываем город в employees.json
+    if(cityChanged && !isEdit && userId!=null && String(userId)!==''){
+      try{ await apiSaveEmpCity(cabId+':'+userId, city); }catch(e){ /* не критично */ }
+    }
   };
 }
 async function deleteEmployee(emp){
@@ -1537,6 +1595,7 @@ async function deleteEmployee(emp){
         }
         if(errs.length) sipNote=' (SIP не удалён: '+errs.join('; ')+')';
       }
+      applySipsToCache(emp.cabinetId, sipsR);
     }catch(e){ /* sips недоступны — не критично */ }
     toast('Сотрудник удалён'+sipNote, sipNote?'err':'ok');
     await refreshData(false);
@@ -3186,6 +3245,20 @@ function helpEditModal(){
 
 /* ---------- ВСПОМОГАТЕЛЬНОЕ ---------- */
 function empty(txt){return el('div','card empty',txt);}
+// Обновить sipId справочника (только admin): живые /vpbx/sips последовательно по всем
+// кабинетам; каждый срез обновляет employees.json через applySipsToCache.
+async function syncSipIds(){
+  let done=0, failed=0;
+  for(const c of APP.cabinets){
+    try{
+      const sipsR=await apiMangoGet('sips',c.id);
+      await applySipsToCache(c.id, sipsR);   // обновляет APP.employees + employees.json
+      done++;
+    }catch(e){ failed++; toast('Кабинет «'+c.name+'»: '+e.message,'err'); }
+  }
+  if(done) toast('sip_id обновлены ('+done+' из '+APP.cabinets.length+' кабинет(ов))','ok');
+  else if(!failed) toast('Нет кабинетов','err');
+}
 function btn(label,cls,fn){const b=el('button','btn '+(cls||''),label);b.onclick=fn;return b;}
 function openModal(title,html,cls){
   $('#modalBox').className='box'+(cls?' '+cls:'');
