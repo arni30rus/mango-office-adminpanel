@@ -2164,6 +2164,22 @@ function ipsCabinetMap(){
   });
   return m;
 }
+// Города телефонов: два способа привязки телефона к сотруднику —
+// (кабинет + добавочный) и (SIP-домен + SIP-логин); в config телефона номер =
+// account.1.label (добавочный), но при ручной настройке бывает SIP-логин.
+function ipsCityMaps(){
+  const byExt={}, byLogin={};
+  (APP.employees||[]).forEach(e=>{
+    const city=e.city||''; if(!city) return;
+    const cab=e.cabinetName||'';
+    if(e.extension!=null && String(e.extension).trim()!=='') byExt[cab+'|'+String(e.extension).trim()]=city;
+    (e.sips||[]).forEach(s=>{
+      const str=String(s||'').trim(); const at=str.indexOf('@');
+      if(at>0 && at<str.length-1) byLogin[str.slice(at+1).toLowerCase().trim()+'|'+str.slice(0,at).toLowerCase().trim()]=city;
+    });
+  });
+  return {byExt, byLogin};
+}
 function renderIPs(c){
   tgHead(c,'Телефоны','Клик по IP или MAC копирует значение в буфер. ФИО и номер — из конфига телефона; если их нет — телефон настроен вручную.');
   if(!APP.ips) APP.ips={f:'all', data:null, sort:{by:'date', dir:'desc'}};
@@ -2184,9 +2200,17 @@ function renderIPs(c){
     const q=(APP.tgQ.ips||'').trim().toLowerCase();
     if(q) rows=rows.filter(r=>((r.mac||'')+' '+(r.ip||'')+' '+(r.number||'')+' '+(r.fio||'')+' '+(r.cabinet||'')).toLowerCase().includes(q));
     if(!rows.length){ toast('Нет данных для экспорта','err'); return; }
-    const head=['ФИО','Номер','MAC','IP','Дата','Кабинет'];
+    // Отчёт: только ФИО, номер, MAC, кабинет, город. Кабинет — по SIP-домену
+    // телефона, город — по сотруднику (кабинет+добавочный либо домен+SIP-логин).
+    const cabMap=ipsCabinetMap();
+    const {byExt,byLogin}=ipsCityMaps();
+    const head=['ФИО','Номер','MAC','Кабинет','Город'];
     const lines=[head.join(';')].concat(rows.map(r=>{
-      const cells=[r.fio||'', r.number||'', r.mac||'', r.ip||'', r.date?new Date(r.date).toLocaleString('ru-RU'):'', r.cabinet||''];
+      const host=String(r.sipHost||'').toLowerCase().trim();
+      const cab=cabMap[host]||r.cabinet||'';
+      const num=String(r.number||'').trim();
+      const city=byExt[cab+'|'+num]||byLogin[host+'|'+num.toLowerCase()]||'';
+      const cells=[r.fio||'', num, r.mac||'', cab, city];
       return cells.map(csvCell).join(';');
     }));
     const blob=new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'});
@@ -2900,11 +2924,11 @@ function cabinetModal(id){
       <div class="field" style="flex:1"><label>vpbx_api_key *</label><input id="cKey" value="${esc(cab.api_key||'')}" placeholder="ID вида ghyT..." ${RO}></div>
     </div>
     <div class="field"><label>vpbx_api_secret (salt) *</label><input id="cSalt" value="${esc(cab.api_salt||'')}" placeholder="секретный ключ подписи" ${RO}></div>
+    ${isAdmin?`<div class="field"><label>Домен (необязательно)</label><input id="cDomain" value="${esc(cab.domain||'')}" placeholder="vpbxXXX.mangosip.ru"></div>`:''}
     <div class="card" style="background:var(--panel2);padding:12px;margin-bottom:14px;border:1px solid var(--border)">
       <div class="between"><div style="font-size:.82rem;color:var(--muted)">Пулы добавочных номеров</div>
         <button class="btn ghost sm" id="cAddPool" type="button">＋ Пул</button></div>
       <div id="cPools" style="margin-top:8px"></div>
-      <p class="hint" style="margin:6px 0 0">Несколько диапазонов внутренней нумерации. Среди добавочных пула ищутся свободные для выдачи новым сотрудникам.</p>
     </div>
     ${isManager?'<p class="hint">Вы можете редактировать только пулы. Изменение названия и ключей недоступно — обратитесь к администратору.</p>':''}
     <div class="actions">
@@ -2940,6 +2964,7 @@ function cabinetModal(id){
     if(isAdmin){
       obj.name=$('#cName').value.trim();
       obj.vpbx_id=$('#cVpbx').value.trim();
+      obj.domain=$('#cDomain').value.trim();
       obj.api_key=$('#cKey').value.trim();
       obj.api_salt=$('#cSalt').value.trim();
       if(!obj.name||!obj.api_key||!obj.api_salt){toast('Заполните название, api_key и salt','err');return;}
