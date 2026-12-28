@@ -27,6 +27,11 @@ const TFTP_LOG = process.env.TFTP_LOG || '/var/log/tftpd.log';
 // Кэш-таблица IP-телефонов. При обновлении сливается с логом (старые записи не удаляются).
 const TFTP_IPS_FILE = path.join(HERE, 'tftp-ips.json');
 const EMP_FILE = path.join(HERE, 'employees.json'); // кеш справочника: плоский нормализованный список (см. normalizeMangoUsers)
+// Локальные поля сотрудников (их нет в Mango): город и справочный sip_id.
+// Формат: { "cabinetId:userId": { cabinetId, userId, city, sipId } }.
+// Источник правды — этот файл; employees.json — одноразовый кеш, при перегенерации
+// локальные поля не теряются, т.к. живут отдельно.
+const LOCAL_FILE = path.join(HERE, 'local_data.json');
 // Расписание планировщика (см. startScheduler): список значений «HH:MM» через запятую.
 const EMP_REFRESH_AT = process.env.EMP_REFRESH_AT;
 const IPS_REFRESH_AT = process.env.IPS_REFRESH_AT;
@@ -304,7 +309,7 @@ function readEmpCache() {
   catch (e) { return { employees: [], refreshedAt: null }; }
 }
 // Нормализация сырого ответа Mango config/users/request в плоский список сотрудников.
-function normalizeMangoUsers(rawUsers, cabinetId, cabinetName, cityOf, sipIdOf){
+function normalizeMangoUsers(rawUsers, cabinetId, cabinetName){
   const out = [];
   const list = Array.isArray(rawUsers)?rawUsers:(rawUsers && rawUsers.users?rawUsers.users:[]);
   for(const u of list||[]){
@@ -340,8 +345,7 @@ function normalizeMangoUsers(rawUsers, cabinetId, cabinetName, cityOf, sipIdOf){
         waitSec: n.wait_sec??null,
         status: n.status||'off',
       })),
-      city: cityOf(cabinetId, g.user_id),   // локальное поле: Mango его не знает и не перезатирает
-      sipId: sipIdOf ? (sipIdOf(cabinetId, g.user_id) || '') : '',   // справочный sip_id (обновляется из /vpbx/sips)
+      // city/sipId живут в local_data.json, в кеш не пишутся (декорируются в GET /api/employees/cache)
     };
     if(nums.length===0){emp.anyStatus='none';}
     else if(nums.some(n=>n.status==='on')){emp.anyStatus='on';}
@@ -364,22 +368,36 @@ function stripSecrets(obj){
   }
   return obj;
 }
-// Запись кеша:employees = плоский нормализованный список. Локальные/справочные поля
-// (city, sipId) переносятся из прежнего файла, чтобы обновление справочника их не затирало.
-function writeEmpCache(cabinets) {
-  const prev = readEmpCache();
-  const prevCity = {}, prevSipId = {};
-  for(const e of (prev.employees||[])){
-    if(e.userId==null) continue;
-    const k = e.cabinetId+':'+e.userId;
-    if(e.city) prevCity[k]=e.city;
-    if(e.sipId) prevSipId[k]=e.sipId;
+// ---- Локальные поля сотрудников (local_data.json) ----
+// Чтение: { "cabinetId:userId": { cabinetId, userId, city, sipId } }. Любая ошибка → пустая карта.
+function readEmpLocal(){
+  try { return JSON.parse(fs.readFileSync(LOCAL_FILE, 'utf8')); }
+  catch (e) { return {}; }
+}
+// Атомарная запись local_data.json.
+function writeEmpLocal(map){
+  const tmp = LOCAL_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf8');
+  fs.renameSync(tmp, LOCAL_FILE);
+}
+// Декорирование кеша локальными полями «на лету» (GET /api/employees/cache):
+// employees.json хранит только данные Mango, city/sipId подтягиваются из local_data.json.
+function decorateEmpCache(cache){
+  const map = readEmpLocal();
+  const employees = (cache && Array.isArray(cache.employees)) ? cache.employees : [];
+  for(const e of employees){
+    const rec = (e.userId!=null) ? map[String(e.cabinetId)+':'+String(e.userId)] : null;
+    e.city  = (rec && rec.city)  || '';
+    e.sipId = (rec && rec.sipId) || '';
   }
-  const cityOf = (cabId, uid) => (uid!=null && prevCity[cabId+':'+uid]) || '';
-  const sipIdOf = (cabId, uid) => (uid!=null && prevSipId[cabId+':'+uid]) || '';
+  return cache;
+}
+// Запись кеша: employees = плоский нормализованный список (только данные Mango).
+// Локальные поля живут в local_data.json и перегенерации кеша не подлежат.
+function writeEmpCache(cabinets) {
   const employees = [];
   for(const c of (Array.isArray(cabinets)?cabinets:[])){
-    employees.push(...normalizeMangoUsers(c.raw, c.id, c.name, cityOf, sipIdOf));
+    employees.push(...normalizeMangoUsers(c.raw, c.id, c.name));
   }
   const cache = { employees: stripSecrets(employees), refreshedAt: new Date().toISOString() };
   const tmp = EMP_FILE + '.tmp';
@@ -388,40 +406,46 @@ function writeEmpCache(cabinets) {
 }
 // Точечное обновление sip_id в кеше (employees.json) без похода в Mango:
 // срез sips одного кабинета из живого запроса /vpbx/sips.
+// Пишет только local_data.json: срез = полная картина кабинета (пропавшие из
+// ответа учётки получают sipId='', город записи при этом сохраняется).
 function setEmpSipIds(cabinetId, sipsList){
-  const cache = readEmpCache();
-  const employees = Array.isArray(cache.employees) ? cache.employees : [];
   const byUser = {};
   for(const x of (Array.isArray(sipsList)?sipsList:[])){
     if(x && x.user_id!=null && Array.isArray(x.sips) && x.sips.length && x.sips[0].id!=null){
       byUser[String(x.user_id)] = String(x.sips[0].id);
     }
   }
+  const map = readEmpLocal();
   let updated = 0;
-  for(const e of employees){
-    if(String(e.cabinetId)!==String(cabinetId)) continue;
-    const id = byUser[String(e.userId)] || '';
-    if((e.sipId||'') !== id){ e.sipId = id; updated++; }
+  // записи кабинета, уже известные в local_data
+  for(const k in map){
+    const rec = map[k];
+    if(String(rec.cabinetId)!==String(cabinetId)) continue;
+    const id = byUser[String(rec.userId)] || '';
+    if((rec.sipId||'') !== id){ rec.sipId = id; updated++; }
   }
-  if(updated){
-    const tmp = EMP_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ employees, refreshedAt: cache.refreshedAt || new Date().toISOString() }, null, 2), 'utf8');
-    fs.renameSync(tmp, EMP_FILE);
+  // учётки из среза, которых ещё нет в local_data (новые сотрудники)
+  for(const uid in byUser){
+    const k = String(cabinetId)+':'+uid;
+    if(!map[k]){
+      map[k] = { cabinetId: String(cabinetId), userId: uid, city:'', sipId: byUser[uid] };
+      updated++;
+    }
   }
+  if(updated) writeEmpLocal(map);
   return updated;
 }
-// Точечное обновление города в кеше (employees.json) без похода в Mango:
-// находится запись cabinetId:userId и у неё меняется только поле city.
+// Точечное обновление города в local_data.json (в Mango не отправляется).
+// Запись создаётся при необходимости — новый сотрудник ещё может не быть в кеше.
 function setEmpCity(key, city){
-  const cache = readEmpCache();
-  const employees = Array.isArray(cache.employees) ? cache.employees : [];
-  const [cabId, uid] = String(key).split(':');
-  const found = employees.find(e => String(e.cabinetId)===String(cabId) && String(e.userId)===uid);
-  if(!found) return false;
-  found.city = city || '';
-  const tmp = EMP_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ employees, refreshedAt: cache.refreshedAt || new Date().toISOString() }, null, 2), 'utf8');
-  fs.renameSync(tmp, EMP_FILE);
+  const map = readEmpLocal();
+  const m = /^([^:]+):(.+)$/.exec(String(key));
+  if(!m) return false;
+  const rec = map[String(key)] || { cabinetId: m[1], userId: m[2], city:'', sipId:'' };
+  rec.cabinetId = m[1]; rec.userId = m[2];
+  rec.city = city || '';
+  map[String(key)] = rec;
+  writeEmpLocal(map);
   return true;
 }
 // Из конфига телефона (<mac>.cfg) берём «номер» (account.1.label → user_name → auth_name),
@@ -1100,9 +1124,10 @@ async function apiRoute(req, res, parsed) {
   }
 
   // Кеш справочника сотрудников (employees.json): мгновенный показ при входе в раздел.
+  // city/sipId лежат в local_data.json и подмешиваются в выдачу на лету.
   if (p === '/api/employees/cache' && method === 'GET') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
-    return send(res, 200, readEmpCache());
+    return send(res, 200, decorateEmpCache(readEmpCache()));
   }
   if (p === '/api/employees/cache' && method === 'POST') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
@@ -1110,7 +1135,7 @@ async function apiRoute(req, res, parsed) {
     writeEmpCache(body && body.cabinets);
     return send(res, 200, { ok: true });
   }
-  // Город — локальное поле сотрудника (живёт в employees.json, в Mango НЕ отправляется).
+  // Город — локальное поле сотрудника (живёт в local_data.json, в Mango НЕ отправляется).
   if (p === '/api/employees/city' && method === 'POST') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');
@@ -1118,13 +1143,12 @@ async function apiRoute(req, res, parsed) {
     const key = String((body && body.key) || '');
     if (!/^[^:]+:[^:]+$/.test(key)) return sendText(res, 400, 'Некорректный ключ (нужно cabinetId:userId)');
     const city = String((body && body.city) || '').trim();
-    const okSet = setEmpCity(key, city);
-    logAudit(s, 'employees.city', { target: key, city: city || '(очищен)' + (okSet ? '' : ' (сотрудник не в кеше)') }, req);
-    if (!okSet) return sendText(res, 404, 'Сотрудник не найден в кеше справочника');
+    setEmpCity(key, city);   // запись создаётся при необходимости, «не найден» больше не бывает
+    logAudit(s, 'employees.city', { target: key, city: city || '(очищен)' }, req);
     return send(res, 200, { ok: true });
   }
   // Справочный срез SIP-учёток кабинета (из живого запроса /vpbx/sips): обновляет
-  // sipId в employees.json. Операционные пути живые id не читают отсюда.
+  // sipId в local_data.json. Операционные пути живые id не читают отсюда.
   if (p === '/api/employees/sips' && method === 'POST') {
     const s = authReq(req); if (!s) return sendText(res, 401, 'Не авторизован');
     if (!can(s, 'canManageEmployees')) return sendText(res, 403, 'Нет прав');

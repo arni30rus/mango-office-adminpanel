@@ -388,7 +388,7 @@ function normalizeMangoUsers(rawUsers, cabinetId, cabinetName){
         waitSec: n.wait_sec??null,
         status: n.status||'off',
       })),
-      city:'', sipId:'',   // локальные/справочные поля, заполняются из прежнего списка
+      city:'', sipId:'',   // локальные/справочные поля (local_data.json), подтягиваются после загрузки
     };
     if(nums.length===0){emp.anyStatus='none';}
     else if(nums.some(n=>n.status==='on')){emp.anyStatus='on';}
@@ -659,19 +659,23 @@ async function refreshData(manual){
         toast('Кабинет «'+c.name+'»: '+e.message,'err');
       }
     }
-    // Города и sipId — локальные/справочные поля: переносим из прежнего списка, чтобы живое обновление
-    // их не затирало.
-    const prevCity={}, prevSipId={};
-    for(const p of APP.employees){
-      if(p.userId==null) continue;
-      const k=p.cabinetId+':'+p.userId;
-      if(p.city) prevCity[k]=p.city;
-      if(p.sipId) prevSipId[k]=p.sipId;
-    }
+    // Города и sipId — локальные/справочные поля (local_data.json на сервере): их несёт
+    // ответ GET /api/employees/cache (декорируется сервером), при живом обновлении
+    // подтягиваем из только что загруженного кеша.
+    const localMap={};
+    try{
+      const c2=await apiGetEmpCache();
+      if(c2 && Array.isArray(c2.employees)){
+        for(const p of c2.employees){
+          if(p.userId==null) continue;
+          localMap[p.cabinetId+':'+p.userId]={ city:p.city||'', sipId:p.sipId||'' };
+        }
+      }
+    }catch(e){ /* кеш недоступен — локальные поля покажутся пустыми до следующего GET */ }
     for(const p of all){
-      const k=(p.userId!=null)?p.cabinetId+':'+p.userId:'';
-      p.city=(k&&prevCity[k])||'';
-      p.sipId=(k&&prevSipId[k])||'';
+      const rec=(p.userId!=null)?localMap[p.cabinetId+':'+p.userId]:null;
+      p.city=(rec&&rec.city)||'';
+      p.sipId=(rec&&rec.sipId)||'';
     }
     APP.employees = all;
     APP.lastUpdated = new Date();
@@ -1439,6 +1443,11 @@ async function employeeModal(emp){
       if(!domain)missing.push('домен');
       if(!sipPass)missing.push('пароль SIP');
     }
+    // Защита от 5218: у сотрудника уже есть SIP-учётка — её нельзя удалить очисткой поля.
+    // sip/delete без подстановки замещающего номера (doc 3.7.13.1/3.7.13.2) Mango отвергает с 5218.
+    if(isEdit && !sipLogin && emp && ((Array.isArray(emp.sips)&&emp.sips.length) || emp.sipId)){
+      missing.push('SIP-логин (у сотрудника есть SIP-учётка; чтобы удалить её, замените номером по doc 3.7.13 или удалите сотрудника)');
+    }
     if(missing.length){ toast('Заполните обязательные поля: '+missing.join(', '),'err'); return; }
     // ЛК-вход (login+password): по doc member/create|update передаются вместе либо ни одно.
     // На редактировании пустой пароль при неизменном логине = «не менять пароль».
@@ -1454,12 +1463,11 @@ async function employeeModal(emp){
         if(!confirm(fld+' уже используется у сотрудника «'+(dup.name||'?')+'» — Mango вернёт ошибку 3100. Продолжить?')) return;
       }
     }
-    // Mango требует use_status и use_cc_numbers в каждом member/create и member/update
-    const useStatus = String(emp ? (emp.useStatus ?? '1') : '1');
-    const useCcNumbers = String(emp ? (emp.useCcNumbers ?? '1') : '1');
+    // use_status и use_cc_numbers НЕ отправляем: оба поля необязательны (doc 3.7.12),
+    // относятся к Контакт-центру и нами не меняются — не тронем значения, хранящиеся в Mango.
     let member;
     if(isEdit){
-      member={ user_id:String(emp.userId), use_status:useStatus, use_cc_numbers:useCcNumbers };
+      member={ user_id:String(emp.userId) };
       if(name!==(emp.name||'')) member.name=name;
       if(extension!==(emp.extension||'')) member.extension=extension;
       if(access_role_id!==String(emp.accessRoleId||'')) member.access_role_id=access_role_id;
@@ -1470,7 +1478,7 @@ async function employeeModal(emp){
       if(line_id && line_id!==String(emp.lineId||'')) member.line_id=line_id;
       if(lkLogin && lkPass){ member.login=lkLogin; member.password=lkPass; }
     } else {
-      member={ name, extension, access_role_id, use_status:useStatus, use_cc_numbers:useCcNumbers };
+      member={ name, extension, access_role_id };
       if(email) member.email=email;
       if(mobile) member.mobile=mobile;
       if(position) member.position=position;
@@ -1533,31 +1541,21 @@ async function employeeModal(emp){
       }catch(e){ sipNote=' (SIP: '+e.message+')'; }
     }
     closeModal();
-    // 3) Город — локальное поле (employees.json). Пишем уже ПОСЛЕ успешного Mango.
-    const cityChanged = city!==((emp&&emp.city)||'');
-    if(cityChanged && userId!=null && String(userId)!==''){
-      const extKey=cabId+':'+userId;
-      if(isEdit){
-        try{ await apiSaveEmpCity(extKey, city); }
-        catch(e){ toast('Город не сохранён: '+e.message,'err'); }
-        // синхронизируем память: refreshData переносит city из APP.employees —
-        // без этого свежесохранённый город затирался бы устаревшим значением.
-        const self=APP.employees.find(e=>e.cabinetId===cabId && String(e.userId)===String(userId));
-        if(self) self.city=city;
-        if(emp) emp.city=city;
-      } else {
-        // новый сотрудник: в кеше его ещё нет (city → 404) — заглушка в памяти,
-        // город доедет через перенос, в файл запишем после refreshData.
-        APP.employees.push({cabinetId:cabId, userId:String(userId), city});
+    // Город — локальное поле (local_data.json на сервере): пишем ПОСЛЕ успешного Mango.
+    // Сервер создаёт запись даже для нового сотрудника — один путь для create/edit.
+    if(userId!=null && String(userId)!==''){
+      if(city!==((emp&&emp.city)||'')){
+        try{
+          await apiSaveEmpCity(cabId+':'+userId, city);
+          if(emp) emp.city=city;
+          const self=APP.employees.find(e=>e.cabinetId===cabId && String(e.userId)===String(userId));
+          if(self) self.city=city;
+        }catch(e){ toast('Город не сохранён: '+e.message,'err'); }
       }
     }
     if(sipNote) toast((isEdit?'Сотрудник сохранён, но':'Сотрудник создан, но')+sipNote,'err');
     else toast(isEdit?'Сотрудник обновлён':'Сотрудник создан','ok');
     await refreshData(false);
-    // новый сотрудник: теперь он в кеше — досписываем город в employees.json
-    if(cityChanged && !isEdit && userId!=null && String(userId)!==''){
-      try{ await apiSaveEmpCity(cabId+':'+userId, city); }catch(e){ /* не критично */ }
-    }
   };
 }
 async function deleteEmployee(emp){
@@ -1570,8 +1568,6 @@ async function deleteEmployee(emp){
     try{
       await apiMangoCall(emp.cabinetId,'member/update',{
         user_id:uid,
-        use_status:String(emp.useStatus??'1'),
-        use_cc_numbers:String(emp.useCcNumbers??'1'),
         line_id:'',
         numbers:[]
       });
