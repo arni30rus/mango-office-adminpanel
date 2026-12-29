@@ -660,8 +660,26 @@ async function refreshData(manual){
       }
     }
     // Города и sipId — локальные/справочные поля (local_data.json на сервере): их несёт
-    // ответ GET /api/employees/cache (декорируется сервером), при живом обновлении
-    // подтягиваем из только что загруженного кеша.
+    // ответ GET /api/employees/cache (декорируется сервером). Кеш читаем ПОСЛЕ
+    // apiSaveEmpCache (см. ниже): сотрудник, только что созданный в Манго, попадает
+    // в employees.json лишь в конце этого цикла — иначе его город не виден до
+    // второго обновления.
+    APP.employees = all;
+    APP.lastUpdated = new Date();
+    // Группы могли измениться вместе со справочником — сбрасываем их кеш, чтобы
+    // занятость пулов пересчиталась с актуальными добавочными групп.
+    APP.tgCache.groups = {};
+    if(APP.view==='dashboard' || APP.view==='pools') ensureGroupsExt();
+    if(all.length){
+      try{
+        const cabinets = APP.cabinets.map(c=>({ id:c.id, name:c.name, raw: APP.rawByCabinet[c.id] || { users: [] } }));
+        await apiSaveEmpCache(cabinets);
+      }catch(e){}
+    }   // сохранить для мгновенного показа + для внешних скриптов
+    // Декорируем локальными полями уже ПОСЛЕ apiSaveEmpCache: свежесохранённый
+    // employees.json содержит и новых сотрудников — их city/sipId подтянутся
+    // из local_data.json сервером в этом же ответе. Если apiSaveEmpCache упал —
+    // просто читаем чуть устаревший кеш (как было раньше), деградации нет.
     const localMap={};
     try{
       const c2=await apiGetEmpCache();
@@ -677,18 +695,6 @@ async function refreshData(manual){
       p.city=(rec&&rec.city)||'';
       p.sipId=(rec&&rec.sipId)||'';
     }
-    APP.employees = all;
-    APP.lastUpdated = new Date();
-    // Группы могли измениться вместе со справочником — сбрасываем их кеш, чтобы
-    // занятость пулов пересчиталась с актуальными добавочными групп.
-    APP.tgCache.groups = {};
-    if(APP.view==='dashboard' || APP.view==='pools') ensureGroupsExt();
-    if(all.length){
-      try{
-        const cabinets = APP.cabinets.map(c=>({ id:c.id, name:c.name, raw: APP.rawByCabinet[c.id] || { users: [] } }));
-        await apiSaveEmpCache(cabinets);
-      }catch(e){}
-    }   // сохранить для мгновенного показа + для внешних скриптов
     toast('Данные обновлены ('+all.length+' сотр.)','ok');            // всегда при обновлении
     if(APP.view) renderView();
   }finally{
@@ -1313,7 +1319,7 @@ async function employeeModal(emp){
       rolesArr.forEach(r=>{ const o=el('option',{value:r.role_id}); o.textContent=(r.name||String(r.role_id))+' ('+r.role_id+')'; o.value=r.role_id; if(emp&&String(emp.accessRoleId)===String(r.role_id))o.selected=true; s.appendChild(o); });
       roleWrap.appendChild(s);
     } else {
-      const i=el('input'); i.placeholder='role_id (например 10451)'; i.value=emp?String(emp.accessRoleId||''):'';
+      const i=el('input'); i.placeholder='role_id (например 10451)'; i.value=emp?String(emp.accessRoleId ?? ''):'';
       if(rolesR&&rolesR.__error) roleWrap.appendChild(el('div','hint',esc(rolesR.__error)));
       roleWrap.appendChild(i);
     }
@@ -1414,7 +1420,7 @@ async function employeeModal(emp){
     // Только город: при редактировании, если ни одно поле Mango не тронуто, запрос в Mango
     // не отправляем вовсе — меняем локальное поле и обновляем строку в таблице на месте.
     const mangoUnchanged = isEdit && [name,extension,access_role_id,line_id,email,mobile,position,department,lkLogin]
-      .every((v,i)=>v===[emp.name,emp.extension,String(emp.accessRoleId||''),String(emp.lineId||''),emp.email,emp.mobile,emp.position,emp.department,emp.login][i]);
+      .every((v,i)=>v===[emp.name,emp.extension,String(emp.accessRoleId ?? ''),String(emp.lineId ?? ''),emp.email,emp.mobile,emp.position,emp.department,emp.login][i]);
     const sipUntouched = !isEdit || (!sipLogin && !sipPass && !domain) ||
       (sipLogin===sipLabel(emp).split('@')[0] && !sipPass);
     if(mangoUnchanged && sipUntouched && city!==(emp.city||'')){
@@ -1470,7 +1476,7 @@ async function employeeModal(emp){
       member={ user_id:String(emp.userId) };
       if(name!==(emp.name||'')) member.name=name;
       if(extension!==(emp.extension||'')) member.extension=extension;
-      if(access_role_id!==String(emp.accessRoleId||'')) member.access_role_id=access_role_id;
+      if(access_role_id!==String(emp.accessRoleId ?? '')) member.access_role_id=access_role_id;
       if(email!==(emp.email||'')) member.email=email;
       if(mobile!==(emp.mobile||'')) member.mobile=mobile;
       if(position!==(emp.position||'')) member.position=position;
