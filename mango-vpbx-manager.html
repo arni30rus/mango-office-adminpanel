@@ -1246,9 +1246,17 @@ async function employeeModal(emp){
        <div class="field" style="flex:1"><label>${L('Должность',false)}</label><input id="ePosition" value="${esc(emp?emp.position:'')}"></div>
        <div class="field" style="flex:1"><label>${L('Отдел',false)}</label><input id="eDept" value="${esc(emp?emp.department:'')}"></div>
      </div>
-     <div class="field"><label>Город</label>
-       <input id="eCity" list="eCityList" value="${esc(emp?emp.city||'':'')}" placeholder="Москва">
-       <datalist id="eCityList">${[...new Set(APP.employees.map(x=>x.city||'').filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')).map(ct=>'<option value="'+esc(ct)+'">').join('')}</datalist>
+     <div class="row">
+       <div class="field" style="flex:2"><label>Город</label>
+         <input id="eCity" list="eCityList" value="${esc(emp?emp.city||'':'')}" placeholder="Москва">
+         <datalist id="eCityList">${[...new Set(APP.employees.map(x=>x.city||'').filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ru')).map(ct=>'<option value="'+esc(ct)+'">').join('')}</datalist>
+       </div>
+       <div class="field" style="flex:1"><label title="Учитывать статус сотрудника в Контакт-центре при распределении вызовов на него">Статус в КЦ</label>
+         <input type="checkbox" id="eUseStatus" ${(emp && String(emp.useStatus ?? '')==='1')?'checked':''} style="width:16px;height:16px;margin-top:10px;cursor:help" title="Учитывать статус сотрудника в Контакт-центре при распределении вызовов на него">
+       </div>
+       <div class="field" style="flex:1"><label title="Принимать вызовы на номер(а) выбранные в Контакт-центре">Номера КЦ</label>
+         <input type="checkbox" id="eUseCcNumbers" ${(emp && String(emp.useCcNumbers ?? '')==='1')?'checked':''} style="width:16px;height:16px;margin-top:10px;cursor:help" title="Принимать вызовы на номер(а) выбранные в Контакт-центре">
+       </div>
      </div>
      <div class="sub-h">Исходящий номер (line_id) <span class="muted" style="font-weight:400">(обязательное поле)</span></div>
      <div class="field"><input id="eLineSearch" placeholder="введите часть номера для поиска"></div>
@@ -1414,13 +1422,16 @@ async function employeeModal(emp){
     const sipPass=$('#eSipPass').value;
     const email=$('#eEmail').value.trim(), mobile=$('#eMobile').value.trim(),
           position=$('#ePosition').value.trim(), department=$('#eDept').value.trim();
-    const city=$('#eCity').value.trim();   // локальное поле: в Mango не отправляется, пишется в employees.json
+    const city=$('#eCity').value.trim();   // локальное поле: в Mango не отправляется, пишется в local_data.json
+    const useStatusOn = $('#eUseStatus').checked ? '1' : '0';        // Контакт-центр: use_status
+    const useCcNumbersOn = $('#eUseCcNumbers').checked ? '1' : '0';   // Контакт-центр: use_cc_numbers
     const lkLogin=$('#eLkLogin').value.trim();
     const lkPass=$('#eLkPass').value;
     // Только город: при редактировании, если ни одно поле Mango не тронуто, запрос в Mango
     // не отправляем вовсе — меняем локальное поле и обновляем строку в таблице на месте.
-    const mangoUnchanged = isEdit && [name,extension,access_role_id,line_id,email,mobile,position,department,lkLogin]
-      .every((v,i)=>v===[emp.name,emp.extension,String(emp.accessRoleId ?? ''),String(emp.lineId ?? ''),emp.email,emp.mobile,emp.position,emp.department,emp.login][i]);
+    const mangoUnchanged = isEdit && [name,extension,access_role_id,line_id,email,mobile,position,department,lkLogin,useStatusOn,useCcNumbersOn]
+      .every((v,i)=>v===[emp.name,emp.extension,String(emp.accessRoleId ?? ''),String(emp.lineId ?? ''),emp.email,emp.mobile,emp.position,emp.department,emp.login,
+        (String(emp.useStatus ?? '')==='1'?'1':'0'),(String(emp.useCcNumbers ?? '')==='1'?'1':'0')][i]);
     const sipUntouched = !isEdit || (!sipLogin && !sipPass && !domain) ||
       (sipLogin===sipLabel(emp).split('@')[0] && !sipPass);
     if(mangoUnchanged && sipUntouched && city!==(emp.city||'')){
@@ -1469,14 +1480,18 @@ async function employeeModal(emp){
         if(!confirm(fld+' уже используется у сотрудника «'+(dup.name||'?')+'» — Mango вернёт ошибку 3100. Продолжить?')) return;
       }
     }
-    // use_status и use_cc_numbers НЕ отправляем: оба поля необязательны (doc 3.7.12),
-    // относятся к Контакт-центру и нами не меняются — не тронем значения, хранящиеся в Mango.
+    // Контакт-центр (doc 3.7.12/3.7.13): use_status / use_cc_numbers — необязательные
+    // строковые "1"/"0". При создании уходим с состоянием чекбоксов (детерминированно);
+    // при редактировании — только если состояние отличается от хранящегося в Mango,
+    // чтобы не перезаписывать значения молча.
     let member;
     if(isEdit){
       member={ user_id:String(emp.userId) };
       if(name!==(emp.name||'')) member.name=name;
       if(extension!==(emp.extension||'')) member.extension=extension;
       if(access_role_id!==String(emp.accessRoleId ?? '')) member.access_role_id=access_role_id;
+      if(useStatusOn!==(String(emp.useStatus ?? '')==='1'?'1':'0')) member.use_status=useStatusOn;
+      if(useCcNumbersOn!==(String(emp.useCcNumbers ?? '')==='1'?'1':'0')) member.use_cc_numbers=useCcNumbersOn;
       if(email!==(emp.email||'')) member.email=email;
       if(mobile!==(emp.mobile||'')) member.mobile=mobile;
       if(position!==(emp.position||'')) member.position=position;
@@ -1491,6 +1506,8 @@ async function employeeModal(emp){
       if(department) member.department=department;
       if(line_id) member.line_id=line_id;
       if(lkLogin && lkPass){ member.login=lkLogin; member.password=lkPass; }
+      member.use_status=useStatusOn;
+      member.use_cc_numbers=useCcNumbersOn;
     }
     let userId = emp ? String(emp.userId) : null;
     // 1) member/create|update — критично: при ошибке данные сотрудника НЕ сохранены
